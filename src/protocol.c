@@ -752,4 +752,119 @@ int hantek_protocol_set_channel_position(
     );
 }
 
+int hantek_protocol_start(
+    hantek_protocol_t *proto,
+    hantek_trigger_sweep_t sweep)
+{
+    if (!proto)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (sweep != HANTEK_TRIGGER_AUTO &&
+        sweep != HANTEK_TRIGGER_NORMAL)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    uint8_t command[4] = {
+        0x03,
+        0x00,
+        sweep == HANTEK_TRIGGER_AUTO ? 1 : 0,
+        0x00
+    };
+
+    return hantek_protocol_send(
+        proto, command, sizeof(command)
+    );
+}
+
+
+int hantek_protocol_stop(
+    hantek_protocol_t *proto)
+{
+    static const uint8_t command[] = {
+        0x03, 0x00, 0x04, 0x00
+    };
+
+    return hantek_protocol_send(
+        proto, command, sizeof(command)
+    );
+}
+
+
+int hantek_protocol_get_buffer_status(
+    hantek_protocol_t *proto,
+    hantek_buffer_status_t *status)
+{
+    if (!proto || !status)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    static const uint8_t command[] = {
+        0x0D, 0x00
+    };
+
+    uint8_t response[HANTEK_PACKET_HS];
+
+    int ret = hantek_protocol_query(
+        proto,
+        command,
+        sizeof(command),
+        response,
+        sizeof(response)
+    );
+
+    if (ret < 0)
+        return ret;
+
+    if (ret < 4)
+        return HANTEK_ERR_PROTOCOL;
+
+    status->trigger_address =
+        read_le16(&response[0]);
+
+    status->end_address =
+        read_le16(&response[2]);
+
+    return HANTEK_OK;
+}
+
+
+int hantek_protocol_set_read_address(
+    hantek_protocol_t *proto,
+    uint16_t address)
+{
+    uint8_t command[4] = {
+        0x0E,
+        0x00,
+        (uint8_t)address,
+        (uint8_t)(address >> 8)
+    };
+
+    return hantek_protocol_send(
+        proto, command, sizeof(command)
+    );
+}
+
+
+int hantek_protocol_readback(
+    hantek_protocol_t *proto,
+    uint32_t bytes)
+{
+    if (!proto ||
+        bytes == 0 ||
+        bytes > 65536 ||
+        (bytes & 1))
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    uint16_t words = (uint16_t)(bytes / 2);
+
+    uint8_t command[4] = {
+        0x05,
+        0x00,
+        (uint8_t)words,
+        (uint8_t)(words >> 8)
+    };
+
+    return hantek_protocol_send(
+        proto, command, sizeof(command)
+    );
+}
+
 

@@ -146,4 +146,34 @@ int hantek_protocol_set_channel_position(
     uint16_t word
 );
 
+typedef struct {
+    uint16_t trigger_address;
+    uint16_t end_address;
+} hantek_buffer_status_t;
+
+
+int hantek_protocol_start(
+    hantek_protocol_t *proto,
+    hantek_trigger_sweep_t sweep
+);
+
+int hantek_protocol_stop(
+    hantek_protocol_t *proto
+);
+
+int hantek_protocol_get_buffer_status(
+    hantek_protocol_t *proto,
+    hantek_buffer_status_t *status
+);
+
+int hantek_protocol_set_read_address(
+    hantek_protocol_t *proto,
+    uint16_t address
+);
+
+int hantek_protocol_readback(
+    hantek_protocol_t *proto,
+    uint32_t bytes
+);
+
 #endif

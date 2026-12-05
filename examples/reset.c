@@ -6,6 +6,7 @@
 #include "hardware.h"
 #include "calibration.h"
 #include "hantek_error.h"
+#include "config.h"
 
 int main(void)
 {
@@ -25,6 +26,20 @@ int main(void)
         scratch,
         sizeof(scratch)
     );
+
+    hantek_config_t cfg = {
+       .timebase = 15,
+       .buffer_len = HANTEK_BUFFER_LEN,
+
+       .trigger = {
+          .source = 0,
+          .level = 153,
+          .sweep = HANTEK_TRIGGER_AUTO,
+          .slope = HANTEK_TRIGGER_RISING,
+          .horizontal_position_percent = 50.0
+       }
+    };
+
 
     if (ret < 0) {
         fprintf(stderr, "USB open failed: %d\n", ret);
@@ -239,16 +254,81 @@ int main(void)
 
     printf("Hardware initialization successful\n");
 
-    ret = hantek_protocol_get_state(
-        &proto,
-        &state
-    );
+
+    for (unsigned i = 0;
+          i < HANTEK_MAX_CHANNELS; i++) {
+
+       cfg.channels[i] = (hantek_channel_config_t){
+          .enabled = (i == 0),
+          .vdiv = HANTEK_VDIV_100MV,
+          .coupling = HANTEK_COUPLING_DC,
+          .bandwidth_limit = false,
+          .position = 128
+       };
+    }
+
+    printf("\nConfiguring oscilloscope...\n");
+
+    printf("Channel mask: 0x%02X\n",
+          hantek_config_channel_mask(&cfg));
+
+    printf("ADC mode: %u\n",
+          hantek_config_channel_mode(&cfg));
+
+    printf("Timebase: %.0f ns/div\n",
+          hantek_timebase_ns_per_div(cfg.timebase));
+
+    printf("Sample interval: %.1f ns\n",
+          hantek_config_sample_interval_ns(&cfg));
+
+    ret = hantek_hardware_configure(
+          &proto,
+          &cfg,
+          &cal,
+          &amp,
+          info.pcb_revision,
+          fpga_version
+          );
 
     if (ret < 0) {
-        fprintf(stderr,
-                "State read failed: %d\n",
-                ret);
-        goto cleanup;
+       printf("Configuration failed: %d\n", ret);
+       goto cleanup;
+    }
+
+    printf("Configuration successful\n");
+
+    ret = hantek_protocol_get_state(
+          &proto,
+          &state
+          );
+
+    if (ret < 0) {
+       printf("State read failed: %d\n", ret);
+       goto cleanup;
+    }
+
+    printf("State after configuration: 0x%04X\n",
+          state);
+
+    printf("Triggered: %s\n",
+          (state & HANTEK_STATE_TRIGGERED)
+          ? "yes" : "no");
+
+    printf("Data ready: %s\n",
+          (state & HANTEK_STATE_DATA_READY)
+          ? "yes" : "no");
+
+
+    ret = hantek_protocol_get_state(
+          &proto,
+          &state
+          );
+
+    if (ret < 0) {
+       fprintf(stderr,
+             "State read failed: %d\n",
+             ret);
+       goto cleanup;
     }
 
     printf("State after hardware init: 0x%04X\n",

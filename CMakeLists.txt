@@ -18,6 +18,7 @@ add_library(hantek STATIC
     src/hardware.c
     src/calibration.c
     src/config.c
+    src/acquisition.c
 )
 
 target_include_directories(hantek
@@ -44,11 +45,36 @@ add_executable(reset
     examples/reset.c
 )
 
-target_include_directories(test_transport PRIVATE
+target_include_directories(reset PRIVATE
     src
 )
 
-target_include_directories(reset PRIVATE
+target_link_libraries(reset PRIVATE
+    hantek
+    PkgConfig::LIBUSB
+)
+
+add_executable(capture
+    examples/capture.c
+)
+
+target_include_directories(capture PRIVATE
+   src
+)
+
+target_link_libraries(capture PRIVATE
+    hantek
+    PkgConfig::LIBUSB
+    m
+)
+
+target_compile_options(capture PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+target_include_directories(test_transport PRIVATE
     src
 )
 
@@ -57,8 +83,44 @@ target_link_libraries(test_transport PRIVATE
     PkgConfig::LIBUSB
 )
 
-target_link_libraries(reset PRIVATE
-    hantek
-    PkgConfig::LIBUSB
+enable_testing()
+
+add_executable(test_protocol
+    tests/test_protocol.c
+    src/transport_mock.c
 )
 
+target_include_directories(test_protocol PRIVATE src)
+
+target_link_libraries(test_protocol PRIVATE hantek)
+
+target_compile_options(test_protocol PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_test(
+    NAME protocol
+    COMMAND test_protocol
+)
+
+add_executable(test_configure
+    tests/test_configure.c
+    src/transport_mock.c
+)
+
+target_include_directories(test_configure PRIVATE src)
+
+target_link_libraries(test_configure PRIVATE hantek)
+
+target_compile_options(test_configure PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_test(
+    NAME configure
+    COMMAND test_configure
+)
