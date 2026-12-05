@@ -4,7 +4,7 @@
 #include <stdbool.h>
 
 #include "protocol.h"
-
+#include "config.h"
 
 typedef struct {
     uint16_t words[HANTEK_CAL_WORDS];
@@ -54,6 +54,14 @@ int hantek_amp_calibration_trim(
     uint8_t v,
     uint8_t k,
     uint16_t *trim
+);
+
+/* Calibration apply. */
+
+int hantek_amp_calibration_apply(
+    hantek_protocol_t *proto,
+    const hantek_amp_calibration_t *cal,
+    const hantek_config_t *cfg
 );
 
 #endif

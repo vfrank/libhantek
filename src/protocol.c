@@ -1,6 +1,7 @@
 
 #include "protocol.h"
 #include <string.h>
+#include <math.h>
 #include "hantek_error.h"
 
 
@@ -14,11 +15,33 @@ static const uint8_t cmd_reset[] = {
     0x0C, 0x00
 };
 
+static const uint32_t timebase_divisors[HANTEK_TIMEBASE_COUNT] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 5, 10, 25, 50, 100,
+    250, 500, 1000, 2500,
+    5000, 10000, 25000, 50000,
+    100000, 250000, 500000, 1000000,
+    2500000, 5000000, 10000000,
+    25000000, 50000000, 100000000,
+    250000000, 500000000
+};
+
 
 static inline uint16_t read_le16(const uint8_t *p)
 {
     return (uint16_t)p[0] |
            ((uint16_t)p[1] << 8);
+}
+
+
+static inline void write_le32(
+    uint8_t *dst,
+    uint32_t value)
+{
+    dst[0] = (uint8_t)value;
+    dst[1] = (uint8_t)(value >> 8);
+    dst[2] = (uint8_t)(value >> 16);
+    dst[3] = (uint8_t)(value >> 24);
 }
 
 
@@ -434,3 +457,299 @@ int hantek_protocol_spi_write(
         sizeof(command)
     );
 }
+
+int hantek_protocol_set_timebase(
+    hantek_protocol_t *proto,
+    uint8_t timebase)
+{
+    if (!proto ||
+    timebase >= HANTEK_TIMEBASE_COUNT)
+    return HANTEK_ERR_INVALID_PARAMETER;
+
+    uint8_t command[6] = {
+        0x0F, 0x00
+    };
+
+    write_le32(
+        &command[2],
+        timebase_divisors[timebase] - 1
+    );
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+
+int hantek_protocol_set_trigger_source(
+    hantek_protocol_t *proto,
+    const hantek_config_t *cfg,
+    bool peak)
+{
+    if (!proto)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    int ret = hantek_config_validate(cfg);
+
+    if (ret < 0)
+        return ret;
+
+    uint8_t t = cfg->timebase;
+    uint8_t m = hantek_config_channel_mask(cfg);
+    unsigned n = hantek_config_enabled_count(cfg);
+    uint8_t k = hantek_config_channel_mode(cfg);
+
+    uint8_t source = cfg->trigger.source;
+
+    uint8_t x;
+    uint8_t y;
+    uint8_t z;
+
+    switch (n) {
+        case 1:
+            if (t < 7)
+                x = 0;
+            else if (t == 7)
+                x = 1;
+            else
+                x = (t != 8) + 2;
+
+            y = 3 - x;
+            break;
+
+        case 2:
+            x = t < 8 ? 0 : (t != 8) + 1;
+            y = 2 - x;
+            break;
+
+        default:
+            x = t > 8;
+            y = 1 - x;
+            break;
+    }
+
+    uint8_t uv6 = m >> source;
+
+    switch (k) {
+        case 1:
+            z = 0;
+            break;
+
+        case 2:
+            if (n == 1)
+                z = !(m == 1 || m == 4);
+            else
+                z = uv6 == 1;
+            break;
+
+        default:
+            z = source;
+            break;
+    }
+
+    const uint8_t command[6] = {
+        0x12,
+        0x00,
+        (uint8_t)((peak << 6) | (m << 2) | x),
+        0x00,
+        (uint8_t)(y & 3),
+        (uint8_t)(((~uv6 & 1) << 2) | z)
+    };
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+int hantek_protocol_set_trigger_level(
+    hantek_protocol_t *proto,
+    uint8_t level)
+{
+    if (!proto || level > 228)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    unsigned mid = level;
+
+    uint8_t hi = mid + 4 > 228
+               ? 228
+               : mid + 4;
+
+    uint8_t lo = mid < 4
+               ? 0
+               : mid - 4;
+
+    uint8_t command[26] = {0};
+
+    command[0] = 0x07;
+
+    for (unsigned g = 0; g < 4; g++) {
+
+        unsigned offset = 2 + g * 4;
+
+        command[offset + 0] = hi;
+        command[offset + 1] = hi;
+        command[offset + 2] = lo;
+        command[offset + 3] = lo;
+    }
+
+    memset(&command[18], level, 8);
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+int hantek_protocol_set_trigger_edge(
+    hantek_protocol_t *proto,
+    hantek_trigger_slope_t slope)
+{
+    if (!proto)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (slope != HANTEK_TRIGGER_RISING &&
+        slope != HANTEK_TRIGGER_FALLING)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    const uint8_t command[6] = {
+        0x11,
+        0x00,
+        0x00,
+        slope == HANTEK_TRIGGER_FALLING,
+        0x00,
+        0x00
+    };
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+static inline void write_le48(
+    uint8_t *dst,
+    uint64_t value)
+{
+    for (unsigned i = 0; i < 6; i++)
+        dst[i] = (uint8_t)(value >> (8 * i));
+}
+
+
+uint32_t hantek_protocol_pre_trigger_samples(
+    uint32_t buffer_len,
+    double percent)
+{
+    return (uint32_t)floor(
+        percent * buffer_len * 0.01
+    );
+}
+
+
+int hantek_protocol_set_horizontal(
+    hantek_protocol_t *proto,
+    double interval_ns,
+    uint32_t buffer_len,
+    double percent,
+    uint16_t fpga_version)
+{
+    if (!proto ||
+        !isfinite(interval_ns) ||
+        interval_ns <= 0.0 ||
+        buffer_len == 0 ||
+        !(percent >= 0.0 && percent <= 100.0))
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    double latency;
+
+    switch (fpga_version) {
+        case 0xA000:
+        case 0xA00A:
+        case 0xA00B:
+            latency = 246.0;
+            break;
+
+        default:
+            latency = 230.0;
+            break;
+    }
+
+    double b = buffer_len;
+
+    double pre =
+        hantek_protocol_pre_trigger_samples(
+            buffer_len, percent
+        );
+
+    double first =
+        (latency + (pre + 100.0) * interval_ns)
+        * 0.125;
+
+    double second =
+        (b - pre + 8.0) * interval_ns
+        * 0.125;
+
+    if (interval_ns < 200.0) {
+        first = ceil(first);
+        second = ceil(second);
+    } else {
+        first = floor(first);
+        second = floor(second);
+    }
+
+    const double max_counter = 281474976710655.0;
+
+    if (first > max_counter ||
+        second > max_counter)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    uint8_t command[14] = {0};
+
+    command[0] = 0x10;
+
+    write_le48(&command[2], (uint64_t)first);
+    write_le48(&command[8], (uint64_t)second);
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+
+int hantek_protocol_set_channel_position(
+    hantek_protocol_t *proto,
+    unsigned ch,
+    uint16_t word)
+{
+    if (!proto || ch >= HANTEK_MAX_CHANNELS)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    static const uint8_t channel_id[4] = {
+        0x00,
+        0x01,
+        0x02,
+        0x04
+    };
+
+    const uint8_t command[4] = {
+        channel_id[ch],
+        0x00,
+        (uint8_t)word,
+        (uint8_t)(word >> 8)
+    };
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+

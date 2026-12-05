@@ -259,3 +259,130 @@ int hantek_amp_calibration_trim(
 
     return HANTEK_OK;
 }
+
+
+int hantek_amp_calibration_apply(
+    hantek_protocol_t *proto,
+    const hantek_amp_calibration_t *cal,
+    const hantek_config_t *cfg)
+{
+    if (!proto || !cal)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    int ret = hantek_config_validate(cfg);
+
+    if (ret < 0)
+        return ret;
+
+    uint8_t k = hantek_config_channel_mode(cfg);
+
+    unsigned enabled[4];
+    unsigned n = 0;
+
+    uint16_t trims[4];
+    uint8_t positions[4];
+
+    for (unsigned i = 0; i < 4; i++) {
+        if (cfg->channels[i].enabled)
+            enabled[n++] = i;
+    }
+
+    if (k == 1 || k == 2) {
+
+        unsigned f = enabled[0];
+        unsigned s = n > 1 ? enabled[1] : f;
+
+        uint16_t trim;
+
+        ret = hantek_amp_calibration_trim(
+            cal,
+            f,
+            cfg->channels[f].vdiv,
+            k,
+            &trim
+        );
+
+        if (ret < 0)
+            return ret;
+
+        for (unsigned i = 0; i < 4; i++) {
+
+            trims[i] = trim;
+
+            if (k == 1 || i < 2)
+                positions[i] =
+                    cfg->channels[f].position;
+            else
+                positions[i] =
+                    cfg->channels[s].position;
+        }
+
+    } else {
+
+        for (unsigned i = 0; i < 4; i++) {
+
+            ret = hantek_amp_calibration_trim(
+                cal,
+                i,
+                cfg->channels[i].vdiv,
+                k,
+                &trims[i]
+            );
+
+            if (ret < 0)
+                return ret;
+
+            positions[i] =
+                cfg->channels[i].position;
+        }
+    }
+
+    uint8_t command[26] = {0};
+
+    command[0] = 0x1E;
+
+    for (unsigned i = 0; i < 4; i++) {
+
+        unsigned offset = 2 + 2 * i;
+
+        command[offset] =
+            (uint8_t)trims[i];
+
+        command[offset + 1] =
+            (uint8_t)(trims[i] >> 8);
+
+        if (trims[i] == HANTEK_AMP_UNITY)
+            continue;
+
+        double scaled = trunc(
+            ((double)positions[i] - 128.0)
+            * 0.78125 + 128.5
+        );
+
+        int64_t g = (int64_t)trunc(
+            scaled *
+            (1024.0 - (double)trims[i])
+            + 0.5
+        );
+
+        if (g < 0)
+            g += 0x2000000LL;
+
+        uint32_t correction = (uint32_t)g;
+
+        offset = 10 + 4 * i;
+
+        for (unsigned j = 0; j < 4; j++) {
+            command[offset + j] =
+                (uint8_t)(correction >> (8 * j));
+        }
+    }
+
+    return hantek_protocol_send(
+        proto,
+        command,
+        sizeof(command)
+    );
+}
+
+

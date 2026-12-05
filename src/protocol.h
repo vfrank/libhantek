@@ -2,6 +2,7 @@
 #define HANTEK_PROTOCOL_H
 
 #include "transport.h"
+#include "config.h"
 
 #define HANTEK_REQ_PREAMBLE       0xB3
 #define HANTEK_REQ_READY          0xB2
@@ -103,6 +104,46 @@ int hantek_protocol_spi_write(
     hantek_spi_chip_t chip,
     uint8_t reg,
     uint16_t value
+);
+
+int hantek_protocol_set_timebase(
+    hantek_protocol_t *proto,
+    uint8_t timebase
+);
+
+int hantek_protocol_set_trigger_source(
+    hantek_protocol_t *proto,
+    const hantek_config_t *cfg,
+    bool peak
+);
+
+int hantek_protocol_set_trigger_level(
+    hantek_protocol_t *proto,
+    uint8_t level
+);
+
+int hantek_protocol_set_trigger_edge(
+    hantek_protocol_t *proto,
+    hantek_trigger_slope_t slope
+);
+
+uint32_t hantek_protocol_pre_trigger_samples(
+    uint32_t buffer_len,
+    double percent
+);
+
+int hantek_protocol_set_horizontal(
+    hantek_protocol_t *proto,
+    double interval_ns,
+    uint32_t buffer_len,
+    double percent,
+    uint16_t fpga_version
+);
+
+int hantek_protocol_set_channel_position(
+    hantek_protocol_t *proto,
+    unsigned ch,
+    uint16_t word
 );
 
 #endif

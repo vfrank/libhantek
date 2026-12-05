@@ -17,6 +17,7 @@ add_library(hantek STATIC
     src/protocol.c
     src/hardware.c
     src/calibration.c
+    src/config.c
 )
 
 target_include_directories(hantek
