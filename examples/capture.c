@@ -11,16 +11,17 @@
 #include "config.h"
 #include "acquisition.h"
 #include "hantek_error.h"
+#include "errno.h"
 
 
 static uint8_t usb_buffer[HANTEK_USB_PACKET_SIZE];
 static uint8_t waveform[HANTEK_MAX_FRAME_BYTES];
 
 
-static void prepare_config(hantek_config_t *cfg)
+static void prepare_config(hantek_config_t *cfg, uint8_t mask, uint8_t timebase)
 {
     *cfg = (hantek_config_t){
-        .timebase = 15,
+        .timebase = timebase,
         .buffer_len = HANTEK_BUFFER_LEN,
 
         .trigger = {
@@ -31,18 +32,28 @@ static void prepare_config(hantek_config_t *cfg)
             .horizontal_position_percent = 50.0
         }
     };
-
     for (unsigned ch = 0;
          ch < HANTEK_MAX_CHANNELS; ch++) {
 
         cfg->channels[ch] =
             (hantek_channel_config_t){
-                .enabled = (ch == 0),
+                .enabled = (mask & (1u << ch)) != 0,
                 .vdiv = HANTEK_VDIV_100MV,
                 .coupling = HANTEK_COUPLING_DC,
                 .bandwidth_limit = false,
                 .position = 128
             };
+    }
+
+    /* Select the first enabled channel
+       as the trigger source. */
+    for (unsigned ch = 0;
+         ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        if (cfg->channels[ch].enabled) {
+            cfg->trigger.source = ch;
+            break;
+        }
     }
 }
 
@@ -171,9 +182,70 @@ static int save_csv(
 }
 
 
-int main(void)
+int main(int argc, char *argv[])
 {
-    transport_usb_t usb;
+    uint8_t mask = 0x01;
+
+    if (argc > 3) {
+        fprintf(stderr,
+                "Usage: %s [channel_mask]\n",
+                argv[0]);
+
+        return EXIT_FAILURE;
+    }
+
+    if (argc >= 2) {
+
+        char *end;
+
+        errno = 0;
+
+        unsigned long value =
+            strtoul(argv[1], &end, 0);
+
+        if (errno != 0 ||
+            end == argv[1] ||
+            *end != '\0' ||
+            value == 0 ||
+            value > 0x0F) {
+
+            fprintf(stderr,
+                    "Invalid channel mask: %s\n",
+                    argv[1]);
+
+            return EXIT_FAILURE;
+        }
+
+        mask = (uint8_t)value;
+    }
+
+    printf("Requested channel mask: 0x%02X\n",
+           mask);
+
+    uint8_t timebase = 15;
+
+    if (argc >= 3) {
+       char *end;
+
+       errno = 0;
+
+       unsigned long value =
+          strtoul(argv[2], &end, 0);
+
+       if (errno != 0 ||
+             end == argv[2] ||
+             *end != '\0' ||
+             value >= HANTEK_TIMEBASE_COUNT) {
+          fprintf(stderr, "Invalid timebase index\n");
+          return EXIT_FAILURE;
+       }
+
+       timebase = (uint8_t)value;
+    }
+
+    printf("Timebase index: %u\n",
+          (unsigned)timebase);    transport_usb_t usb;
+
     hantek_protocol_t proto;
 
     hantek_device_info_t info;
@@ -259,7 +331,7 @@ int main(void)
 
     printf("Hardware initialized\n");
 
-    prepare_config(&cfg);
+    prepare_config(&cfg, mask, timebase);
 
     ret = hantek_hardware_configure(
         &proto,
