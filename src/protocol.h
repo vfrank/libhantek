@@ -1,6 +1,7 @@
 #ifndef HANTEK_PROTOCOL_H
 #define HANTEK_PROTOCOL_H
 
+#include "hantek_types.h"
 #include "transport.h"
 #include "config.h"
 
@@ -14,7 +15,6 @@
 #define HANTEK_AREA_AMPLITUDE     0x1B00
 #define HANTEK_AREA_DRIVER_VERSION 0x15F0
 
-#define HANTEK_INFO_LEN           71
 #define HANTEK_CAL_WORDS          577
 #define HANTEK_AMP_WORDS          288
 
@@ -34,18 +34,6 @@ typedef struct {
     transport_t transport;
     size_t packet_size;
 } hantek_protocol_t;
-
-typedef struct {
-    uint8_t raw[HANTEK_INFO_LEN];
-    size_t raw_len;
-
-    char name[9];
-    char pcb_version[7];
-    char serial[9];
-
-    uint32_t pcb_revision;
-
-} hantek_device_info_t;
 
 typedef enum {
     HANTEK_SPI_SHIFT_REGISTERS = 0x01,

@@ -1,7 +1,42 @@
 
+#include "hantek.h"
 #include "config.h"
 #include "hantek_error.h"
 
+int hantek_config_default( hantek_config_t *config)
+{
+    if (config == NULL)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    *config = (hantek_config_t){0};
+
+    config->timebase = 15;
+    config->buffer_len = HANTEK_BUFFER_LEN;
+
+    for (unsigned ch = 0;
+         ch < HANTEK_MAX_CHANNELS;
+         ch++) {
+
+        config->channels[ch] =
+            (hantek_channel_config_t) {
+                .enabled = (ch == 0),
+                .vdiv = HANTEK_VDIV_1V,
+                .coupling = HANTEK_COUPLING_DC,
+                .bandwidth_limit = false,
+                .position = 128
+            };
+    }
+
+    config->trigger = (hantek_trigger_config_t) {
+        .source = 0,
+        .level = 128,
+        .sweep = HANTEK_TRIGGER_AUTO,
+        .slope = HANTEK_TRIGGER_RISING,
+        .horizontal_position_percent = 50.0
+    };
+
+    return HANTEK_OK;
+}
 
 uint8_t hantek_config_channel_mask(
     const hantek_config_t *cfg)

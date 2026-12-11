@@ -60,7 +60,8 @@ int hantek_protocol_init(
         !transport.ops->control_out ||
         !transport.ops->bulk_in     ||
         !transport.ops->bulk_out    ||
-        !transport.ops->delay)
+        !transport.ops->delay       ||
+        !transport.ops->monotonic_ms)
         return HANTEK_ERR_INVALID_PARAMETER;
 
     proto->transport = transport;

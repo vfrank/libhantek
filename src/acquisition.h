@@ -1,37 +1,12 @@
-
 #ifndef HANTEK_ACQUISITION_H
 #define HANTEK_ACQUISITION_H
 
+#include "hantek_types.h"
 #include "protocol.h"
 #include "config.h"
 
-#define HANTEK_MAX_FRAME_BYTES \
-    (HANTEK_BUFFER_LEN * HANTEK_MAX_CHANNELS)
-
-#define HANTEK_STALE_FRAMES 16
-#define HANTEK_POLL_INTERVAL_MS 20
-
-typedef struct {
-    uint8_t *data;
-    size_t data_len;
-
-    uint8_t channel_mask;
-    uint8_t stride;
-
-    uint32_t sample_count;
-    uint32_t skip_samples;
-
-    double sample_interval_ns;
-
-    bool triggered;
-    uint32_t trigger_sample;
-
-    uint16_t state;
-    uint16_t trigger_address;
-    uint16_t end_address;
-    uint16_t start_address;
-
-} hantek_frame_t;
+#define HANTEK_STALE_FRAMES      16
+#define HANTEK_POLL_INTERVAL_MS  20
 
 
 int hantek_acquisition_capture(
@@ -51,5 +26,4 @@ int hantek_frame_get_sample(
     uint8_t *sample
 );
 
-#endif
-
+#endif /* HANTEK_ACQUISITION_H */

@@ -78,6 +78,21 @@ static int usb_control_out(
     return HANTEK_OK;
 }
 
+/* ---------------------------------------------------------
+ * Real clock
+ * --------------------------------------------------------- */
+
+static uint64_t usb_monotonic_ms(void *ctx)
+{
+    (void)ctx;
+
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+
+    return (uint64_t)ts.tv_sec * 1000u +
+           (uint64_t)ts.tv_nsec / 1000000u;
+}
 
 /* ---------------------------------------------------------
  * Bulk transfers
@@ -198,7 +213,8 @@ static const transport_ops_t usb_ops = {
     .control_out = usb_control_out,
     .bulk_in     = usb_bulk_in,
     .bulk_out    = usb_bulk_out,
-    .delay       = usb_delay
+    .delay       = usb_delay,
+    .monotonic_ms = usb_monotonic_ms
 };
 
 

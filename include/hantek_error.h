@@ -12,7 +12,8 @@ typedef enum {
     HANTEK_ERR_BAD_CALIBRATION   = -1005,
     HANTEK_ERR_SHORT_WRITE       = -1006,
     HANTEK_ERR_BUFFER_TOO_SMALL  = -1007,
-    HANTEK_ERR_INVALID_STATE     = -1008
+    HANTEK_ERR_INVALID_STATE     = -1008,
+    HANTEK_ERR_NO_MEMORY         = -1009
 } hantek_error_t;
 
 #endif

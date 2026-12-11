@@ -13,6 +13,7 @@ pkg_check_modules(
 )
 
 add_library(hantek STATIC
+    src/hantek.c
     src/transport_usb.c
     src/protocol.c
     src/hardware.c
@@ -124,3 +125,66 @@ add_test(
     NAME configure
     COMMAND test_configure
 )
+
+add_executable(test_acquisition
+    tests/test_acquisition.c
+    src/transport_mock.c
+)
+
+target_include_directories(test_acquisition PRIVATE
+    src
+)
+
+target_link_libraries(test_acquisition PRIVATE
+    hantek
+)
+
+target_compile_options(test_acquisition PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_test(
+    NAME test_acquisition
+    COMMAND test_acquisition
+)
+
+add_executable(test_device
+    tests/test_device.c
+)
+
+target_link_libraries(test_device PRIVATE hantek)
+
+target_compile_options(test_device PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_test(NAME test_device COMMAND test_device)
+
+add_executable(test_open
+    examples/test_open.c
+)
+
+target_link_libraries(test_open PRIVATE hantek)
+
+target_compile_options(test_open PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_executable(simple_capture
+    examples/simple_capture.c
+)
+
+target_link_libraries(simple_capture PRIVATE hantek)
+
+target_compile_options(simple_capture PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+

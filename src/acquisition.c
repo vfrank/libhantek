@@ -1,23 +1,16 @@
 
-#define _POSIX_C_SOURCE 200809L
-
-#include <time.h>
 #include <string.h>
 
 #include "acquisition.h"
 #include "hantek_error.h"
 
 
-static uint64_t monotonic_ms(void)
+static uint64_t monotonic_ms(
+    const hantek_protocol_t *proto)
 {
-    struct timespec ts;
-
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-
-    return (uint64_t)ts.tv_sec * 1000
-         + (uint64_t)ts.tv_nsec / 1000000;
+    return proto->transport.ops->monotonic_ms(
+        proto->transport.ctx);
 }
-
 
 static uint8_t frame_stride(unsigned n)
 {
@@ -114,7 +107,7 @@ int hantek_acquisition_capture(
 
     /* Wait until acquisition completes */
 
-    uint64_t start_ms = monotonic_ms();
+    uint64_t start_ms = monotonic_ms(proto);
 
     uint16_t state;
 
@@ -131,7 +124,7 @@ int hantek_acquisition_capture(
         if (state & HANTEK_STATE_DATA_READY)
             break;
 
-        if (monotonic_ms() - start_ms
+        if (monotonic_ms(proto) - start_ms
             >= timeout_ms) {
 
             ret = HANTEK_ERR_TIMEOUT;

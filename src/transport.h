@@ -49,6 +49,8 @@ typedef struct {
         uint64_t ms
     );
 
+    uint64_t (*monotonic_ms)(void *ctx);
+
 } transport_ops_t;
 
 typedef struct {
