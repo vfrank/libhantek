@@ -68,8 +68,8 @@ int main(int argc, char * argv[])
      * Calibration signal with a x10 probe.
      */
 
-    config.channels[0].vdiv = HANTEK_VDIV_50MV;
-    config.trigger.level = 128;
+    config.channels[0].vdiv = HANTEK_VDIV_100MV;
+    config.trigger.level = 153;
 
     config.channels[0].position = (uint8_t)position;
 
