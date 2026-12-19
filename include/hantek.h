@@ -68,9 +68,7 @@ int hantek_capture(
     uint8_t *buffer,
     size_t capacity,
     uint32_t timeout_ms,
-    hantek_frame_t *frame
-);
-
+    hantek_frame_t *frame);
 
 /* Waveform access */
 
@@ -78,8 +76,60 @@ int hantek_frame_get_sample(
     const hantek_frame_t *frame,
     unsigned channel,
     uint32_t index,
-    uint8_t *sample
-);
+    uint8_t *sample);
+
+int hantek_frame_get_voltage(
+    const hantek_frame_t *frame,
+    unsigned channel,
+    uint32_t index,
+    double *voltage);
+
+int hantek_frame_get_voltage(
+    const hantek_frame_t *frame,
+    unsigned channel,
+    uint32_t index,
+    double *voltage);
+
+/* calibrations access */
+
+int hantek_load_offset_calibration(
+    hantek_device_t *device,
+    const char *filename);
+
+int hantek_zero_calibrate(
+    hantek_device_t *device,
+    unsigned channel,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms);
+
+int hantek_zero_clear(
+    hantek_device_t *device,
+    unsigned channel);
+
+int hantek_zero_get(
+    const hantek_device_t *device,
+    unsigned channel,
+    double *correction);
+
+int hantek_zero_calibrate_all(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_report_t *report);
+
+int hantek_zero_save(
+    const hantek_device_t *device,
+    const char *filename);
+
+int hantek_zero_load(
+    hantek_device_t *device,
+    const char *filename);
+
+int hantek_zero_get_timestamp(
+    const hantek_device_t *device,
+    int64_t *timestamp);
 
 #ifdef __cplusplus
 }

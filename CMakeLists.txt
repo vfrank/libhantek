@@ -14,12 +14,22 @@ pkg_check_modules(
 
 add_library(hantek STATIC
     src/hantek.c
+    src/hantek_error.c
     src/transport_usb.c
     src/protocol.c
     src/hardware.c
     src/calibration.c
     src/config.c
     src/acquisition.c
+    src/scaling.c
+    src/statistics.c
+    src/vertical_calibration.c
+    src/vertical_calibration.c
+    src/calibration_csv.c
+    src/zero_measurement.c
+    src/zero_correction.c
+    src/zero_csv.c
+    src/calibration_fingerprint.c
 )
 
 target_include_directories(hantek
@@ -153,7 +163,11 @@ add_test(
 add_executable(test_device
     tests/test_device.c
 )
-
+target_sources(test_device PRIVATE
+    tests/device_fixture.c
+    src/transport_mock.c
+)
+target_include_directories(test_device PRIVATE src)
 target_link_libraries(test_device PRIVATE hantek)
 
 target_compile_options(test_device PRIVATE
@@ -180,11 +194,243 @@ add_executable(simple_capture
     examples/simple_capture.c
 )
 
-target_link_libraries(simple_capture PRIVATE hantek)
+target_link_libraries(simple_capture PRIVATE hantek m)
 
 target_compile_options(simple_capture PRIVATE
     -Wall
     -Wextra
     -Wpedantic
 )
+
+add_executable(test_scaling
+    tests/test_scaling.c
+)
+
+target_include_directories(test_scaling PRIVATE src)
+
+target_link_libraries(test_scaling PRIVATE hantek m)
+
+target_compile_options(test_scaling PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_test(NAME test_scaling COMMAND test_scaling)
+
+add_executable(characterize_offset
+    examples/characterize_offset.c
+)
+
+target_link_libraries(characterize_offset
+    PRIVATE hantek m
+)
+
+target_compile_options(characterize_offset
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(test_vertical_calibration
+    tests/test_vertical_calibration.c
+)
+
+target_include_directories(test_vertical_calibration
+    PRIVATE src
+)
+
+target_link_libraries(test_vertical_calibration
+    PRIVATE hantek m
+)
+
+target_compile_options(test_vertical_calibration
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME vertical_calibration
+    COMMAND test_vertical_calibration
+)
+
+add_executable(test_calibration_csv
+    tests/test_calibration_csv.c
+)
+
+target_include_directories(test_calibration_csv
+    PRIVATE src
+)
+
+target_link_libraries(test_calibration_csv
+    PRIVATE hantek m
+)
+
+target_compile_options(test_calibration_csv
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME calibration_csv
+    COMMAND test_calibration_csv
+)
+
+add_executable(check_calibration
+    examples/check_calibration.c
+)
+
+target_include_directories(check_calibration
+    PRIVATE src
+)
+
+target_link_libraries(check_calibration
+    PRIVATE hantek m
+)
+
+target_compile_options(check_calibration
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(validate_offset
+    examples/validate_offset.c
+)
+
+target_link_libraries(validate_offset
+    PRIVATE hantek m
+)
+
+target_compile_options(validate_offset
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(validate_offset_full
+    examples/validate_offset_full.c
+)
+
+target_include_directories(validate_offset_full
+    PRIVATE src
+)
+
+target_link_libraries(validate_offset_full
+    PRIVATE hantek m
+)
+
+target_compile_options(validate_offset_full
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(characterize_drift
+    examples/characterize_drift.c
+)
+
+target_link_libraries(characterize_drift
+    PRIVATE hantek m
+)
+
+target_compile_options(characterize_drift
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(test_zero_correction
+    tests/test_zero_correction.c
+)
+
+target_include_directories(test_zero_correction
+    PRIVATE src
+)
+
+target_link_libraries(test_zero_correction
+    PRIVATE hantek m
+)
+
+target_compile_options(test_zero_correction
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME zero_correction
+    COMMAND test_zero_correction
+)
+
+add_executable(validate_zero
+    examples/validate_zero.c
+)
+
+target_link_libraries(validate_zero
+    PRIVATE hantek m
+)
+
+target_compile_options(validate_zero
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(test_statistics
+    tests/test_statistics.c
+)
+
+target_include_directories(test_statistics
+    PRIVATE src
+)
+
+target_link_libraries(test_statistics
+    PRIVATE hantek m
+)
+
+target_compile_options(test_statistics
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME statistics
+    COMMAND test_statistics
+)
+
+add_executable(test_zero_measurement
+    tests/test_zero_measurement.c
+)
+
+target_include_directories(test_zero_measurement
+    PRIVATE src
+)
+
+target_link_libraries(test_zero_measurement PRIVATE hantek m)
+
+target_compile_options(test_zero_measurement
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_test(
+    NAME zero_measurement
+    COMMAND test_zero_measurement
+)
+
+add_executable(quick_zero examples/quick_zero.c)
+target_link_libraries(quick_zero PRIVATE hantek m)
+target_compile_options(quick_zero PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(validate_quick_zero examples/validate_quick_zero.c)
+target_link_libraries(validate_quick_zero PRIVATE hantek m)
+target_compile_options(validate_quick_zero PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(validate_quick_zero PRIVATE src)
+
+add_executable(test_zero_csv tests/test_zero_csv.c)
+target_include_directories(test_zero_csv PRIVATE src)
+target_link_libraries(test_zero_csv PRIVATE hantek m)
+target_compile_options(test_zero_csv PRIVATE -Wall -Wextra -Wpedantic)
+add_test( NAME test_zero_csv COMMAND test_zero_csv)
+
+add_executable(validate_zero_persistence examples/validate_zero_persistence.c)
+target_include_directories(validate_zero_persistence PRIVATE src)
+target_link_libraries(validate_zero_persistence PRIVATE hantek m)
+target_compile_options(validate_zero_persistence PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(test_calibration_fingerprint tests/test_calibration_fingerprint.c)
+target_include_directories(test_calibration_fingerprint PRIVATE src)
+target_link_libraries(test_calibration_fingerprint PRIVATE hantek m)
+target_compile_options(test_calibration_fingerprint PRIVATE -Wall -Wextra -Wpedantic)
+add_test( NAME calibration_fingerprint COMMAND test_calibration_fingerprint)
+
+add_executable(test_error tests/test_error.c)
+target_link_libraries(test_error PRIVATE hantek)
+target_compile_options(test_error PRIVATE -Wall -Wextra -Wpedantic)
+add_test( NAME error COMMAND test_error)
+
+
 

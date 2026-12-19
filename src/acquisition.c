@@ -1,6 +1,7 @@
 
 #include <string.h>
 
+#include "scaling.h"
 #include "acquisition.h"
 #include "hantek_error.h"
 
@@ -65,14 +66,55 @@ static int read_ram(
     return HANTEK_OK;
 }
 
-int hantek_acquisition_capture(
+static int prepare_scaling(
+    const hantek_config_t *cfg,
+    const hantek_vertical_calibration_table_t *calibration,
+    hantek_scaling_t scaling[HANTEK_MAX_CHANNELS])
+{
+    uint8_t mode = hantek_config_channel_mode(cfg);
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        scaling[ch] = (hantek_scaling_t){0};
+
+        if (!cfg->channels[ch].enabled)
+            continue;
+
+        const hantek_vertical_calibration_t *entry =
+            hantek_vertical_calibration_get(
+                calibration,
+                ch,
+                cfg->channels[ch].vdiv,
+                mode);
+
+        int rc = hantek_scaling_init_calibrated(
+            &scaling[ch],
+            &cfg->channels[ch],
+            mode,
+            entry);
+
+        if (rc != HANTEK_OK)
+            return rc;
+    }
+
+    return HANTEK_OK;
+}
+
+int hantek_acquisition_capture_ex(
     hantek_protocol_t *proto,
     const hantek_config_t *cfg,
+    const hantek_vertical_calibration_table_t *calibration,
     uint8_t *buffer,
     size_t capacity,
     uint32_t timeout_ms,
-    hantek_frame_t *frame)
+    hantek_frame_t *frame,
+    hantek_acquisition_result_t *result)
 {
+    if (!result)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    *result = (hantek_acquisition_result_t){0};
+
     if (!proto || !buffer || !frame ||
         timeout_ms == 0)
         return HANTEK_ERR_INVALID_PARAMETER;
@@ -95,15 +137,22 @@ int hantek_acquisition_capture(
     if (capacity < bytes)
         return HANTEK_ERR_BUFFER_TOO_SMALL;
 
+    hantek_scaling_t scaling[HANTEK_MAX_CHANNELS];
+
+    ret = prepare_scaling(cfg, calibration, scaling);
+
+    if (ret != HANTEK_OK)
+       return ret;
+
     /* Start acquisition */
+    bool readiness_timeout = false;
 
     ret = hantek_protocol_start(
         proto,
-        cfg->trigger.sweep
-    );
+        cfg->trigger.sweep);
 
     if (ret < 0)
-        return ret;
+        goto abort_capture;
 
     /* Wait until acquisition completes */
 
@@ -128,6 +177,7 @@ int hantek_acquisition_capture(
             >= timeout_ms) {
 
             ret = HANTEK_ERR_TIMEOUT;
+            readiness_timeout = true;
             goto abort_capture;
         }
 
@@ -223,16 +273,50 @@ int hantek_acquisition_capture(
 
     frame->start_address = start_address;
 
+    memcpy(frame->scaling, scaling, sizeof(scaling));
+
     return HANTEK_OK;
 
 
 abort_capture:
-
-    /* Best-effort stop, preserve original error. */
-
-    (void)hantek_protocol_stop(proto);
+    /*
+     * Preserve the original acquisition error,
+     * but also record the cleanup result.
+     */
+    result->cleanup_status =
+        hantek_protocol_stop(proto);
+    /*
+     * Only an ordinary acquisition timeout
+     * followed by a successful stop is considered
+     * safely recoverable.
+     */
+    result->recovery_required =
+        !readiness_timeout ||
+        result->cleanup_status != HANTEK_OK;
 
     return ret;
+}
+
+int hantek_acquisition_capture(
+    hantek_protocol_t *proto,
+    const hantek_config_t *cfg,
+    const hantek_vertical_calibration_table_t *calibration,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_frame_t *frame)
+{
+    hantek_acquisition_result_t result;
+
+    return hantek_acquisition_capture_ex(
+        proto,
+        cfg,
+        calibration,
+        buffer,
+        capacity,
+        timeout_ms,
+        frame,
+        &result);
 }
 
 int hantek_frame_get_sample(
@@ -291,4 +375,32 @@ int hantek_frame_get_sample(
 
     return HANTEK_OK;
 }
+
+int hantek_frame_get_voltage(
+    const hantek_frame_t *frame,
+    unsigned channel,
+    uint32_t index,
+    double *voltage)
+{
+    if (voltage == NULL)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    uint8_t code;
+
+    int rc = hantek_frame_get_sample(
+        frame,
+        channel,
+        index,
+        &code);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    *voltage = hantek_scaling_adc_to_voltage(
+        &frame->scaling[channel],
+        code);
+
+    return HANTEK_OK;
+}
+
 

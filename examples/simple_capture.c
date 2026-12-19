@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 #include "hantek.h"
 
@@ -7,7 +8,7 @@
 static uint8_t waveform[HANTEK_MAX_FRAME_BYTES];
 
 
-int main(void)
+int main(int argc, char * argv[])
 {
     hantek_device_t *device = NULL;
 
@@ -16,6 +17,29 @@ int main(void)
     hantek_frame_t frame;
 
     int rc;
+
+    unsigned long position = 128;
+
+    if (argc > 2) {
+       fprintf(stderr, "Usage: %s [position]\n", argv[0]);
+       return EXIT_FAILURE;
+    }
+
+    if (argc == 2) {
+
+       char *end;
+
+       position = strtoul(argv[1], &end, 10);
+
+       if (end == argv[1] ||
+             *end != '\0' ||
+             position > 255) {
+
+          fprintf(stderr, "Invalid vertical position\n");
+
+          return EXIT_FAILURE;
+       }
+    }
 
     rc = hantek_create(&device);
 
@@ -44,8 +68,12 @@ int main(void)
      * Calibration signal with a x10 probe.
      */
 
-    config.channels[0].vdiv = HANTEK_VDIV_100MV;
-    config.trigger.level = 153;
+    config.channels[0].vdiv = HANTEK_VDIV_50MV;
+    config.trigger.level = 128;
+
+    config.channels[0].position = (uint8_t)position;
+
+    printf("Vertical position: %lu\n", position);
 
     rc = hantek_configure(device, &config);
 
@@ -76,6 +104,8 @@ int main(void)
 
     uint8_t min = 255;
     uint8_t max = 0;
+    double sum = 0.0;
+    double sum_sq = 0.0;
 
     for (uint32_t i = 0; i < frame.sample_count; i++) {
 
@@ -87,6 +117,9 @@ int main(void)
         if (rc != HANTEK_OK)
             goto fail;
 
+        sum += sample;
+        sum_sq += (double)sample * sample;
+
         if (sample < min)
             min = sample;
 
@@ -94,10 +127,55 @@ int main(void)
             max = sample;
     }
 
+    double mean = sum / frame.sample_count;
+
+    double variance =
+       sum_sq / frame.sample_count - mean * mean;
+
+    double stddev = sqrt(fmax(variance, 0.0));
+
+    printf("ADC mean: %.6f\n", mean);
+    printf("ADC stddev: %.6f\n", stddev);
+
+    printf("Zero code error: %+.6f counts\n",
+          mean - frame.scaling[0].zero_code);
+
     printf("CH1: min=%u max=%u pp=%u\n",
-           (unsigned)min,
-           (unsigned)max,
-           (unsigned)(max - min));
+             (unsigned)min,
+             (unsigned)max,
+             (unsigned)(max - min));
+
+    double vmin = 0.0;
+    double vmax = 0.0;
+
+    for (uint32_t i = 0; i < frame.sample_count; i++) {
+
+       double voltage;
+
+       rc = hantek_frame_get_voltage(
+             &frame, 0, i, &voltage);
+
+       if (rc != HANTEK_OK)
+          goto fail;
+
+       if (i == 0 || voltage < vmin)
+          vmin = voltage;
+
+       if (i == 0 || voltage > vmax)
+          vmax = voltage;
+    }
+
+    printf("Zero code: %.3f\n",
+          frame.scaling[0].zero_code);
+
+    printf("Volts per count: %.6f\n",
+          frame.scaling[0].volts_per_count);
+
+    printf("CH1 input: min=%.4f V max=%.4f V pp=%.4f V\n",
+          vmin, vmax, vmax - vmin);
+
+    printf("CH1 probe x10: pp=%.4f V\n",
+          (vmax - vmin) * 10.0);
 
     hantek_destroy(device);
 

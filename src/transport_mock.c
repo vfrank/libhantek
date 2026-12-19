@@ -1,10 +1,12 @@
 
 #include <string.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <limits.h>
 
 #include "transport_mock.h"
 #include "hantek_error.h"
+
 
 
 static int record_call(
@@ -18,13 +20,17 @@ static int record_call(
 
     mock->calls[index] = *call;
 
-    if (index == mock->fail_at &&
-        call->type != MOCK_DELAY)
-        return mock->fail_error;
+    if (call->type != MOCK_DELAY) {
+
+        if (index == mock->fail_at)
+            return mock->fail_error;
+
+        if (index == mock->second_fail_at)
+            return mock->second_fail_error;
+    }
 
     return HANTEK_OK;
 }
-
 
 static int mock_control_in(
     void *ctx,
@@ -50,16 +56,82 @@ static int mock_control_in(
     if (ret < 0)
         return ret;
 
-    if (len == 0)
-        return 0;
+    /*
+     * Search for an explicitly registered response.
+     */
 
-    memset(data, 0, len);
+    for (size_t i = 0;
+         i < mock->control_response_count;
+         i++) {
 
-    /* Device ready, high-speed USB. */
-    if (request == 0xB2) {
+        const mock_control_response_t *response =
+            &mock->control_responses[i];
+
+        if (response->request != request ||
+            response->value != value)
+            continue;
+
+        if (response->len > len)
+            return HANTEK_ERR_BUFFER_TOO_SMALL;
+
+        if (response->len)
+            memcpy(data,
+                   response->data,
+                   response->len);
+
+        return (int)response->len;
+    }
+
+    /*
+     * Default readiness response.
+     */
+
+    if (request == 0xB2 && value == 0) {
+
+        if (len == 0)
+            return 0;
+
+        memset(data, 0, len);
+
         data[0] = 0x01;
+
         return 1;
     }
+
+    /* Generate a response if configured. */
+
+    if (mock->bulk_generator) {
+
+        if (!mock->last_bulk_out_valid)
+            return HANTEK_ERR_INVALID_STATE;
+
+        int rc = mock->bulk_generator(
+            mock->bulk_generator_ctx,
+            &mock->last_bulk_out,
+            data,
+            len);
+
+        if (rc < 0)
+            return rc;
+
+        if ((size_t)rc > len)
+            return HANTEK_ERR_PROTOCOL;
+
+        return rc;
+    }
+
+    /*
+     * Reject unexpected control requests
+     * when strict mode is enabled.
+     */
+
+    if (mock->strict_control_responses)
+        return HANTEK_ERR_INVALID_STATE;
+
+    /* Preserve original default behavior. */
+
+    if (len)
+        memset(data, 0, len);
 
     return (int)len;
 }
@@ -131,6 +203,28 @@ static int mock_bulk_in(
         return (int)response->len;
     }
 
+    /* Generate a response if configured. */
+
+    if (mock->bulk_generator) {
+
+        if (!mock->last_bulk_out_valid)
+            return HANTEK_ERR_INVALID_STATE;
+
+        int rc = mock->bulk_generator(
+            mock->bulk_generator_ctx,
+            &mock->last_bulk_out,
+            data,
+            len);
+
+        if (rc < 0)
+            return rc;
+
+        if ((size_t)rc > len)
+            return HANTEK_ERR_PROTOCOL;
+
+        return rc;
+    }
+
     /* Unexpected read in strict mode. */
     if (mock->strict_responses)
         return HANTEK_ERR_INVALID_STATE;
@@ -164,7 +258,15 @@ static int mock_bulk_out(
     if (len)
         memcpy(call.data, data, len);
 
-    return record_call(mock, &call);
+    int rc = record_call(mock, &call);
+
+    if (rc == HANTEK_OK) {
+
+       mock->last_bulk_out = call;
+       mock->last_bulk_out_valid = true;
+    }
+
+    return rc; 
 }
 
 
@@ -207,6 +309,7 @@ void transport_mock_init(
     memset(mock, 0, sizeof(*mock));
 
     mock->fail_at = SIZE_MAX;
+    mock->second_fail_at = SIZE_MAX;
 }
 
 
@@ -229,6 +332,15 @@ void transport_mock_set_failure(
     mock->fail_error = error;
 }
 
+void transport_mock_set_second_failure(
+    transport_mock_t *mock,
+    size_t call_index,
+    int error)
+{
+    mock->second_fail_at = call_index;
+    mock->second_fail_error = error;
+}
+
 int transport_mock_queue_response(
     transport_mock_t *mock,
     const uint8_t *data,
@@ -249,6 +361,54 @@ int transport_mock_queue_response(
     return HANTEK_OK;
 }
 
+int transport_mock_add_control_response(
+    transport_mock_t *mock,
+    uint8_t request,
+    uint16_t value,
+    const uint8_t *data,
+    size_t len)
+{
+    if (!mock || (!data && len) || len > INT_MAX)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    /* Reject duplicate request/value pairs. */
+
+    for (size_t i = 0;
+         i < mock->control_response_count;
+         i++) {
+
+        const mock_control_response_t *response =
+            &mock->control_responses[i];
+
+        if (response->request == request &&
+            response->value == value)
+            return HANTEK_ERR_INVALID_PARAMETER;
+    }
+
+    if (mock->control_response_count >=
+        MOCK_MAX_CONTROL_RESPONSES)
+        return HANTEK_ERR_BUFFER_TOO_SMALL;
+
+    mock->control_responses[
+        mock->control_response_count++] =
+            (mock_control_response_t){
+                .request = request,
+                .value = value,
+                .data = data,
+                .len = len
+            };
+
+    return HANTEK_OK;
+}
+
+
+void transport_mock_set_control_strict(
+    transport_mock_t *mock,
+    bool enabled)
+{
+    mock->strict_control_responses = enabled;
+}
+
 void transport_mock_set_strict(
     transport_mock_t *mock,
     bool enabled)
@@ -256,3 +416,23 @@ void transport_mock_set_strict(
     mock->strict_responses = enabled;
 }
 
+void transport_mock_reset_trace(
+    transport_mock_t *mock)
+{
+    mock->call_count = 0;
+
+    mock->fail_at = SIZE_MAX;
+    mock->fail_error = 0;
+
+    mock->second_fail_at = SIZE_MAX;
+    mock->second_fail_error = 0;
+}
+
+void transport_mock_set_bulk_generator(
+    transport_mock_t *mock,
+    mock_bulk_generator_t generator,
+    void *ctx)
+{
+    mock->bulk_generator = generator;
+    mock->bulk_generator_ctx = ctx;
+}

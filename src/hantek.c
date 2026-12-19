@@ -1,4 +1,6 @@
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 #include "hantek.h"
 
@@ -8,20 +10,30 @@
 #include "hardware.h"
 #include "config.h"
 #include "acquisition.h"
+#include "vertical_calibration.h"
+#include "calibration_csv.h"
+#include "zero_correction.h"
+#include "zero_measurement.h"
+#include "zero_csv.h"
+#include "calibration_fingerprint.h"
+#include "hantek_internal.h"
 
+#define HANTEK_ZERO_CAPTURE_REPEATS 5
 
-typedef enum {
-    HANTEK_DEVICE_CLOSED = 0,
-    HANTEK_DEVICE_OPEN,
-    HANTEK_DEVICE_CONFIGURED
-} hantek_device_state_t;
-
+static int capture_raw(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_frame_t *frame);
 
 struct hantek_device {
 
     hantek_device_state_t state;
 
     /* Communication */
+
+    bool owns_usb;
 
     transport_usb_t usb;
     hantek_protocol_t protocol;
@@ -35,6 +47,9 @@ struct hantek_device {
 
     hantek_calibration_t calibration;
     hantek_amp_calibration_t amp_calibration;
+    hantek_vertical_calibration_table_t vertical_calibration;
+    hantek_zero_correction_t zero_correction;
+    int64_t zero_timestamp;
 
     /* Current configuration */
 
@@ -45,6 +60,235 @@ struct hantek_device {
     uint8_t usb_buffer[HANTEK_USB_PACKET_SIZE];
 };
 
+static int64_t current_timestamp(void)
+{
+    time_t now = time(NULL);
+
+    if (now == (time_t)-1 || now <= 0)
+        return 0;
+
+    return (int64_t)now;
+}
+
+
+static void reset_runtime_calibration(
+    hantek_device_t *device)
+{
+    hantek_zero_correction_init(
+        &device->zero_correction);
+
+    device->zero_timestamp = 0;
+}
+
+
+static void update_zero_timestamp(
+    hantek_device_t *device,
+    int64_t timestamp)
+{
+    if (device->zero_timestamp == 0 ||
+        timestamp < device->zero_timestamp) {
+
+        device->zero_timestamp = timestamp;
+    }
+}
+
+#define HANTEK_QUICK_ZERO_TIMEBASE 15
+#define HANTEK_QUICK_ZERO_MODE      4
+#define HANTEK_QUICK_ZERO_REPEATS   5
+#define HANTEK_QUICK_ZERO_SETTLING  1
+
+static int measure_zero_range(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_measurement_t *measurement)
+{
+    hantek_frame_t frame;
+
+    hantek_zero_measurement_init(measurement);
+
+    /*
+     * Discard settling frames.
+     */
+
+    for (unsigned i = 0;
+          i < HANTEK_QUICK_ZERO_SETTLING; i++) {
+
+       int rc = capture_raw(
+             device,
+             buffer,
+             capacity,
+             timeout_ms,
+             &frame);
+
+        if (rc != HANTEK_OK)
+            return rc;
+    }
+
+    /*
+     * Collect measurement frames.
+     */
+
+    for (unsigned i = 0;
+         i < HANTEK_QUICK_ZERO_REPEATS; i++) {
+
+       int rc = capture_raw(
+             device,
+             buffer,
+             capacity,
+             timeout_ms,
+             &frame);
+
+        if (rc != HANTEK_OK)
+            return rc;
+
+        rc = hantek_zero_measurement_add_frame(
+            measurement,
+            &frame);
+
+        if (rc != HANTEK_OK)
+            return rc;
+    }
+
+    return HANTEK_OK;
+}
+
+static void make_zero_result(
+    const hantek_zero_measurement_t *measurement,
+    unsigned channel,
+    hantek_zero_result_t *result)
+{
+    const hantek_zero_channel_measurement_t *ch =
+        &measurement->channels[channel];
+
+    *result = (hantek_zero_result_t){0};
+
+    result->sample_count = ch->samples.count;
+
+    result->frame_count = measurement->frame_count;
+
+    result->mean = ch->samples.mean;
+
+    result->stddev =
+        hantek_statistics_stddev(&ch->samples);
+
+    result->min = ch->samples.min;
+    result->max = ch->samples.max;
+
+    result->frame_mean_stddev =
+        hantek_statistics_stddev(&ch->frame_means);
+
+    result->static_zero = ch->static_zero;
+
+    result->saturated = ch->saturated;
+
+    int rc = hantek_zero_measurement_get_correction(
+        measurement,
+        channel,
+        &result->correction);
+
+    result->valid = (rc == HANTEK_OK);
+}
+
+static int capture_raw(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_frame_t *frame)
+{
+    if (device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    hantek_acquisition_result_t result;
+
+    int rc = hantek_acquisition_capture_ex(
+        &device->protocol,
+        &device->config,
+        &device->vertical_calibration,
+        buffer,
+        capacity,
+        timeout_ms,
+        frame,
+        &result);
+
+    if (result.recovery_required)
+        device->state = HANTEK_DEVICE_ERROR;
+
+    return rc;
+}
+
+static int device_initialize(
+    hantek_device_t *device,
+    transport_t transport)
+{
+    int rc;
+
+    /* Initialize protocol. */
+
+    rc = hantek_protocol_init(
+        &device->protocol,
+        transport);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    /* Reset device and obtain FPGA version. */
+
+    rc = hantek_protocol_reset(
+        &device->protocol,
+        &device->fpga_version);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    /* Read device information. */
+
+    rc = hantek_protocol_read_info(
+        &device->protocol,
+        &device->info);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    /* Read factory calibration. */
+
+    rc = hantek_calibration_read(
+        &device->protocol,
+        &device->calibration);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    /* Read amplitude calibration. */
+
+    rc = hantek_amp_calibration_read(
+        &device->protocol,
+        &device->amp_calibration);
+
+    if (rc == HANTEK_ERR_BAD_CALIBRATION) {
+
+        hantek_amp_calibration_default(
+            &device->amp_calibration);
+
+    } else if (rc != HANTEK_OK) {
+
+        return rc;
+    }
+
+    /* Initialize ADC and PLL. */
+
+    rc = hantek_hardware_init(
+        &device->protocol);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    device->state = HANTEK_DEVICE_OPEN;
+
+    return HANTEK_OK;
+}
 
 int hantek_create(hantek_device_t **device)
 {
@@ -59,6 +303,11 @@ int hantek_create(hantek_device_t **device)
         return HANTEK_ERR_NO_MEMORY;
 
     ctx->state = HANTEK_DEVICE_CLOSED;
+
+    hantek_vertical_calibration_init(
+          &ctx->vertical_calibration);
+
+    reset_runtime_calibration(ctx);
 
     *device = ctx;
 
@@ -84,11 +333,7 @@ int hantek_open(hantek_device_t *device)
     if (device->state != HANTEK_DEVICE_CLOSED)
         return HANTEK_ERR_INVALID_STATE;
 
-    int rc;
-
-    /* Open USB transport. */
-
-    rc = transport_usb_open(
+    int rc = transport_usb_open(
         &device->usb,
         device->usb_buffer,
         sizeof(device->usb_buffer));
@@ -96,77 +341,52 @@ int hantek_open(hantek_device_t *device)
     if (rc != HANTEK_OK)
         return rc;
 
-    /* Initialize protocol. */
+    device->owns_usb = true;
 
-    rc = hantek_protocol_init(
-        &device->protocol,
+    rc = device_initialize(
+        device,
         transport_usb_get_transport(&device->usb));
 
-    if (rc != HANTEK_OK)
-        goto fail;
+    if (rc != HANTEK_OK) {
 
-    /* Reset device and obtain FPGA version. */
+        transport_usb_close(&device->usb);
 
-    rc = hantek_protocol_reset(
-        &device->protocol,
-        &device->fpga_version);
+        device->owns_usb = false;
 
-    if (rc != HANTEK_OK)
-        goto fail;
+        memset(&device->protocol,
+               0,
+               sizeof(device->protocol));
 
-    /* Read device information. */
-
-    rc = hantek_protocol_read_info(
-        &device->protocol,
-        &device->info);
-
-    if (rc != HANTEK_OK)
-        goto fail;
-
-    /* Read factory calibration. */
-
-    rc = hantek_calibration_read(
-        &device->protocol,
-        &device->calibration);
-
-    if (rc != HANTEK_OK)
-        goto fail;
-
-    /* Read amplitude calibration. */
-
-    rc = hantek_amp_calibration_read(
-        &device->protocol,
-        &device->amp_calibration);
-
-    if (rc == HANTEK_ERR_BAD_CALIBRATION) {
-
-        hantek_amp_calibration_default(
-            &device->amp_calibration);
-
-    } else if (rc != HANTEK_OK) {
-
-        goto fail;
+        device->state = HANTEK_DEVICE_CLOSED;
     }
 
-    /* Initialize ADC and PLL. */
+    return rc;
+}
 
-    rc = hantek_hardware_init(
-        &device->protocol);
+int hantek_open_with_transport(
+    hantek_device_t *device,
+    transport_t transport)
+{
+    if (device == NULL)
+        return HANTEK_ERR_INVALID_PARAMETER;
 
-    if (rc != HANTEK_OK)
-        goto fail;
+    if (device->state != HANTEK_DEVICE_CLOSED)
+        return HANTEK_ERR_INVALID_STATE;
 
-    /* Initialization completed successfully. */
+    device->owns_usb = false;
 
-    device->state = HANTEK_DEVICE_OPEN;
+    int rc = device_initialize(
+        device,
+        transport);
 
-    return HANTEK_OK;
+    if (rc != HANTEK_OK) {
 
-fail:
+        memset(&device->protocol,
+               0,
+               sizeof(device->protocol));
 
-    transport_usb_close(&device->usb);
-
-    device->state = HANTEK_DEVICE_CLOSED;
+        device->state = HANTEK_DEVICE_CLOSED;
+    }
 
     return rc;
 }
@@ -176,22 +396,49 @@ void hantek_close(hantek_device_t *device)
     if (device == NULL)
         return;
 
+    reset_runtime_calibration(device);
+
+    hantek_vertical_calibration_init(
+        &device->vertical_calibration);
+
     if (device->state == HANTEK_DEVICE_CLOSED)
         return;
 
     /* Best-effort acquisition stop. */
 
-    if (device->state == HANTEK_DEVICE_CONFIGURED) {
+    if (device->state == HANTEK_DEVICE_CONFIGURED ||
+        device->state == HANTEK_DEVICE_ERROR) {
 
         (void)hantek_protocol_stop(
             &device->protocol);
     }
 
-    /* Release USB resources. */
+    /* Release owned transport resources. */
 
-    transport_usb_close(&device->usb);
+    if (device->owns_usb) {
+
+        transport_usb_close(&device->usb);
+    }
+
+    device->owns_usb = false;
+
+    memset(&device->protocol,
+           0,
+           sizeof(device->protocol));
 
     device->state = HANTEK_DEVICE_CLOSED;
+}
+
+int hantek_get_state(
+    const hantek_device_t *device,
+    hantek_device_state_t *state)
+{
+    if (device == NULL || state == NULL)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    *state = device->state;
+
+    return HANTEK_OK;
 }
 
 int hantek_get_info(
@@ -216,7 +463,8 @@ int hantek_configure(
     if (device == NULL || config == NULL)
         return HANTEK_ERR_INVALID_PARAMETER;
 
-    if (device->state == HANTEK_DEVICE_CLOSED)
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
         return HANTEK_ERR_INVALID_STATE;
 
     /* Validate before modifying hardware. */
@@ -227,11 +475,11 @@ int hantek_configure(
         return rc;
 
     /*
-     * Invalidate the previous configuration
-     * before modifying hardware registers.
+     * Hardware configuration is no longer
+     * guaranteed once register writes begin.
      */
 
-    device->state = HANTEK_DEVICE_OPEN;
+    device->state = HANTEK_DEVICE_ERROR;
 
     rc = hantek_hardware_configure(
         &device->protocol,
@@ -268,6 +516,29 @@ int hantek_get_config(
     return HANTEK_OK;
 }
 
+int hantek_load_offset_calibration(
+    hantek_device_t *device,
+    const char *filename)
+{
+    if (device == NULL ||
+        filename == NULL ||
+        filename[0] == '\0')
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    int rc = hantek_calibration_csv_load_offset(
+          filename,
+          &device->vertical_calibration);
+
+    if (rc == HANTEK_OK)
+       reset_runtime_calibration(device);
+
+    return rc;
+}
+
 int hantek_capture(
     hantek_device_t *device,
     uint8_t *buffer,
@@ -275,13 +546,8 @@ int hantek_capture(
     uint32_t timeout_ms,
     hantek_frame_t *frame)
 {
-    /*
-     * Invalidate the output descriptor even if
-     * validation fails.
-     */
-
     if (frame != NULL)
-        *frame = (hantek_frame_t){0};
+        memset(frame, 0, sizeof(*frame));
 
     if (device == NULL ||
         buffer == NULL ||
@@ -292,14 +558,559 @@ int hantek_capture(
     if (device->state != HANTEK_DEVICE_CONFIGURED)
         return HANTEK_ERR_INVALID_STATE;
 
-    return hantek_acquisition_capture(
-        &device->protocol,
-        &device->config,
-        buffer,
-        capacity,
-        timeout_ms,
-        frame);
+    int rc = capture_raw(
+          device,
+          buffer,
+          capacity,
+          timeout_ms,
+          frame);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    uint8_t mode =
+        hantek_config_channel_mode(&device->config);
+
+    for (unsigned ch = 0;
+         ch < HANTEK_MAX_CHANNELS;
+         ch++) {
+
+        const hantek_channel_config_t *ch_cfg =
+            &device->config.channels[ch];
+
+        if (!ch_cfg->enabled)
+            continue;
+
+        /*
+         * Initially, range-specific corrections
+         * are used only at position 128,
+         * with DC coupling and full bandwidth.
+         */
+
+        if (ch_cfg->position != 128 ||
+            ch_cfg->coupling != HANTEK_COUPLING_DC ||
+            ch_cfg->bandwidth_limit)
+            continue;
+
+        rc = hantek_zero_correction_apply(
+            &device->zero_correction,
+            ch,
+            ch_cfg->vdiv,
+            mode,
+            &frame->scaling[ch]);
+
+        if (rc != HANTEK_OK) {
+
+            memset(frame, 0, sizeof(*frame));
+
+            return rc;
+        }
+    }
+
+    return HANTEK_OK;
+}
+
+int hantek_zero_clear(
+    hantek_device_t *device,
+    unsigned channel)
+{
+    if (device == NULL ||
+        channel >= HANTEK_MAX_CHANNELS)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    uint8_t mode =
+       hantek_config_channel_mode(&device->config);
+
+    int rc = hantek_zero_correction_clear(
+          &device->zero_correction,
+          channel,
+          device->config.channels[channel].vdiv,
+          mode);
+
+    if (rc == HANTEK_OK &&
+          hantek_zero_correction_count(
+             &device->zero_correction) == 0) {
+
+       device->zero_timestamp = 0;
+    }
+
+    return rc;
+}
+
+int hantek_zero_get(
+    const hantek_device_t *device,
+    unsigned channel,
+    double *correction)
+{
+    if (device == NULL ||
+        correction == NULL ||
+        channel >= HANTEK_MAX_CHANNELS)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    const hantek_channel_config_t *ch_cfg =
+        &device->config.channels[channel];
+
+    if (!ch_cfg->enabled ||
+        ch_cfg->position != 128 ||
+        ch_cfg->coupling != HANTEK_COUPLING_DC ||
+        ch_cfg->bandwidth_limit)
+        return HANTEK_ERR_INVALID_STATE;
+
+    uint8_t mode =
+        hantek_config_channel_mode(&device->config);
+
+    return hantek_zero_correction_get(
+        &device->zero_correction,
+        channel,
+        ch_cfg->vdiv,
+        mode,
+        correction);
+}
+
+int hantek_zero_calibrate(
+    hantek_device_t *device,
+    unsigned channel,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms)
+{
+    if (device == NULL ||
+        buffer == NULL ||
+        channel >= HANTEK_MAX_CHANNELS ||
+        timeout_ms == 0)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    const hantek_channel_config_t *ch_cfg =
+        &device->config.channels[channel];
+
+    if (!ch_cfg->enabled)
+        return HANTEK_ERR_INVALID_STATE;
+
+    if (ch_cfg->coupling != HANTEK_COUPLING_DC)
+        return HANTEK_ERR_INVALID_STATE;
+
+    if (ch_cfg->position != 128 ||
+          ch_cfg->bandwidth_limit)
+       return HANTEK_ERR_INVALID_STATE;
+
+    if (device->config.trigger.sweep != HANTEK_TRIGGER_AUTO)
+        return HANTEK_ERR_INVALID_STATE;
+
+    int64_t timestamp = current_timestamp();
+
+    if (timestamp == 0)
+       return HANTEK_ERR_FILE_IO;
+
+    uint64_t sum = 0;
+    uint64_t count = 0;
+
+    double static_zero = 0.0;
+
+    hantek_frame_t frame;
+
+    for (unsigned repeat = 0;
+         repeat < HANTEK_ZERO_CAPTURE_REPEATS;
+         repeat++) {
+
+        /*
+         * Capture directly through the acquisition layer.
+         * Do not apply the previous runtime correction.
+         */
+
+       int rc = capture_raw(
+             device,
+             buffer,
+             capacity,
+             timeout_ms,
+             &frame);
+
+        if (rc != HANTEK_OK)
+            return rc;
+
+        static_zero = frame.scaling[channel].zero_code;
+
+        for (uint32_t i = 0;
+             i < frame.sample_count;
+             i++) {
+
+            uint8_t sample;
+
+            rc = hantek_frame_get_sample(
+                &frame,
+                channel,
+                i,
+                &sample);
+
+            if (rc != HANTEK_OK)
+                return rc;
+
+            /* Reject saturated samples. */
+
+            if (sample == 0 || sample == 255)
+                return HANTEK_ERR_BAD_CALIBRATION;
+
+            sum += sample;
+            count++;
+        }
+    }
+
+    if (count == 0)
+        return HANTEK_ERR_BAD_CALIBRATION;
+
+    double mean = (double)sum / (double)count;
+
+    double correction = mean - static_zero;
+
+    /*
+     * Commit only after successful measurement.
+     */
+
+    uint8_t mode =
+       hantek_config_channel_mode(&device->config);
+
+    int rc = hantek_zero_correction_set(
+          &device->zero_correction,
+          channel,
+          device->config.channels[channel].vdiv,
+          mode,
+          correction);
+
+    if (rc == HANTEK_OK)
+       update_zero_timestamp(device, timestamp);
+
+    return rc;
+}
+
+int hantek_zero_calibrate_all(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_report_t *report)
+{
+    if (report != NULL)
+        *report = (hantek_zero_report_t){0};
+
+    if (device == NULL ||
+        buffer == NULL ||
+        report == NULL ||
+        timeout_ms == 0)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    if (capacity < HANTEK_MAX_FRAME_BYTES) {
+       report->calibration_status =
+          HANTEK_ERR_BUFFER_TOO_SMALL;
+       return HANTEK_ERR_BUFFER_TOO_SMALL;
+    }
+
+    int64_t timestamp = current_timestamp();
+
+    if (timestamp == 0) {
+       report->calibration_status =
+          HANTEK_ERR_FILE_IO;
+       return HANTEK_ERR_FILE_IO;
+    }
+
+    bool preserve_timestamp = false;
+
+    for (unsigned ch = 0;
+          ch < HANTEK_MAX_CHANNELS; ch++) {
+
+       for (unsigned v = 0;
+             v < HANTEK_VDIV_COUNT; v++) {
+
+          double correction;
+
+          if (hantek_zero_correction_get(
+                   &device->zero_correction,
+                   ch,
+                   (hantek_vdiv_t)v,
+                   1,
+                   &correction) == HANTEK_OK ||
+
+                hantek_zero_correction_get(
+                   &device->zero_correction,
+                   ch,
+                   (hantek_vdiv_t)v,
+                   2,
+                   &correction) == HANTEK_OK) {
+
+             preserve_timestamp = true;
+          }
+       }
+    }
+
+    /*
+     * Save the original configuration.
+     */
+
+    hantek_config_t saved_config = device->config;
+
+    /*
+     * Preserve existing corrections, including
+     * corrections for ADC modes 1 and 2.
+     */
+
+    hantek_zero_correction_t pending =
+        device->zero_correction;
+
+    /*
+     * Prepare calibration configuration.
+     */
+
+    hantek_config_t cfg = saved_config;
+
+    cfg.timebase = HANTEK_QUICK_ZERO_TIMEBASE;
+
+    cfg.buffer_len = HANTEK_BUFFER_LEN;
+
+    cfg.trigger.source = 0;
+    cfg.trigger.level = 128;
+    cfg.trigger.sweep = HANTEK_TRIGGER_AUTO;
+    cfg.trigger.slope = HANTEK_TRIGGER_RISING;
+    cfg.trigger.horizontal_position_percent = 50.0;
+
+    for (unsigned ch = 0;
+         ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        cfg.channels[ch].enabled = true;
+
+        cfg.channels[ch].position = 128;
+
+        cfg.channels[ch].coupling =
+            HANTEK_COUPLING_DC;
+
+        cfg.channels[ch].bandwidth_limit = false;
+    }
+
+    report->mode = HANTEK_QUICK_ZERO_MODE;
+
+    int rc = HANTEK_OK;
+
+    /*
+     * Sweep all voltage ranges.
+     */
+
+    for (unsigned v = 0;
+         v < HANTEK_VDIV_COUNT; v++) {
+
+        for (unsigned ch = 0;
+             ch < HANTEK_MAX_CHANNELS; ch++) {
+
+            cfg.channels[ch].vdiv =
+                (hantek_vdiv_t)v;
+        }
+
+        rc = hantek_configure(device, &cfg);
+
+        if (rc != HANTEK_OK)
+            break;
+
+        hantek_zero_measurement_t measurement;
+
+        rc = measure_zero_range(
+            device,
+            buffer,
+            capacity,
+            timeout_ms,
+            &measurement);
+
+        /*
+         * Preserve available diagnostic information.
+         */
+
+        for (unsigned ch = 0;
+             ch < HANTEK_MAX_CHANNELS; ch++) {
+
+            make_zero_result(
+                &measurement,
+                ch,
+                &report->results[ch][v]);
+        }
+
+        if (rc != HANTEK_OK)
+            break;
+
+        /*
+         * Validate and store corrections.
+         */
+
+        for (unsigned ch = 0;
+             ch < HANTEK_MAX_CHANNELS; ch++) {
+
+            const hantek_zero_result_t *result =
+                &report->results[ch][v];
+
+            if (!result->valid) {
+
+                rc = HANTEK_ERR_BAD_CALIBRATION;
+
+                break;
+            }
+
+            rc = hantek_zero_correction_set(
+                &pending,
+                ch,
+                (hantek_vdiv_t)v,
+                HANTEK_QUICK_ZERO_MODE,
+                result->correction);
+
+            if (rc != HANTEK_OK)
+                break;
+        }
+
+        if (rc != HANTEK_OK)
+            break;
+
+        report->completed_ranges++;
+    }
+
+    report->calibration_status = rc;
+
+    /*
+     * Restore the original configuration only
+     * if the hardware state is still reliable.
+     */
+
+    int restore_rc;
+
+    if (device->state == HANTEK_DEVICE_ERROR) {
+
+       restore_rc = HANTEK_ERR_INVALID_STATE;
+
+    } else {
+
+       restore_rc = hantek_configure(
+             device,
+             &saved_config);
+    }
+
+    report->restore_status = restore_rc;
+
+    if (rc != HANTEK_OK)
+       return rc;
+
+    if (restore_rc != HANTEK_OK)
+       return restore_rc;
+
+    /*
+     * Commit only after successful calibration
+     * and successful configuration restoration.
+     */
+
+    device->zero_correction = pending;
+
+    if (preserve_timestamp)
+       update_zero_timestamp(device, timestamp);
+    else
+       device->zero_timestamp = timestamp;
+
+    report->committed = true;
+
+    return HANTEK_OK;
+}
+
+int hantek_zero_save(
+    const hantek_device_t *device,
+    const char *filename)
+{
+    if (!device ||
+        !filename ||
+        !*filename)
+
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
+
+        return HANTEK_ERR_INVALID_STATE;
+
+    if (device->zero_timestamp <= 0 ||
+        hantek_zero_correction_count(
+            &device->zero_correction) == 0)
+
+        return HANTEK_ERR_INCOMPLETE_CALIBRATION;
+
+    uint64_t fingerprint;
+
+    int rc = hantek_calibration_fingerprint(
+          &device->vertical_calibration,
+          &fingerprint);
+
+    if (rc != HANTEK_OK)
+       return rc;
+
+    return hantek_zero_csv_save(
+          filename,
+          device->info.serial,
+          device->zero_timestamp,
+          fingerprint,
+          &device->zero_correction);
 }
 
 
+int hantek_zero_load(
+    hantek_device_t *device,
+    const char *filename)
+{
+    if (!device ||
+        !filename ||
+        !*filename)
+
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
+
+        return HANTEK_ERR_INVALID_STATE;
+
+    uint64_t fingerprint;
+
+    int rc = hantek_calibration_fingerprint(
+          &device->vertical_calibration,
+          &fingerprint);
+
+    if (rc != HANTEK_OK)
+       return rc;
+
+    return hantek_zero_csv_load(
+          filename,
+          device->info.serial,
+          fingerprint,
+          &device->zero_timestamp,
+          &device->zero_correction);
+}
+
+
+int hantek_zero_get_timestamp(
+    const hantek_device_t *device,
+    int64_t *timestamp)
+{
+    if (!device || !timestamp)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
+
+        return HANTEK_ERR_INVALID_STATE;
+
+    if (device->zero_timestamp <= 0)
+        return HANTEK_ERR_INVALID_STATE;
+
+    *timestamp = device->zero_timestamp;
+
+    return HANTEK_OK;
+}
 

@@ -11,10 +11,18 @@
 #define HANTEK_BUFFER_LEN     4096
 #define HANTEK_TIMEBASE_COUNT 36
 
+#define HANTEK_VDIV_COUNT 12
+#define HANTEK_ADC_MODE_COUNT 3
+
 #define HANTEK_MAX_FRAME_BYTES \
     (HANTEK_BUFFER_LEN * HANTEK_MAX_CHANNELS)
 
 #define HANTEK_INFO_LEN 71
+
+typedef struct {
+    double zero_code;
+    double volts_per_count;
+} hantek_scaling_t;
 
 /* Vertical configuration */
 
@@ -127,7 +135,49 @@ typedef struct {
     uint16_t trigger_address;
     uint16_t end_address;
     uint16_t start_address;
+
+    /* Vertical scaling coefficients */
+
+    hantek_scaling_t scaling[HANTEK_MAX_CHANNELS];
 } hantek_frame_t;
+
+typedef struct {
+    uint64_t sample_count;
+
+    unsigned frame_count;
+
+    double mean;
+    double stddev;
+
+    double min;
+    double max;
+
+    double frame_mean_stddev;
+
+    double static_zero;
+    double correction;
+
+    bool saturated;
+    bool valid;
+
+} hantek_zero_result_t;
+
+
+typedef struct {
+    hantek_zero_result_t results
+        [HANTEK_MAX_CHANNELS]
+        [HANTEK_VDIV_COUNT];
+
+    uint8_t mode;
+
+    unsigned completed_ranges;
+
+    int calibration_status;
+    int restore_status;
+
+    bool committed;
+
+} hantek_zero_report_t;
 
 
 #endif /* HANTEK_TYPES_H */

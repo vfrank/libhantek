@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <math.h>
 
 #include "transport_mock.h"
 #include "protocol.h"
@@ -19,6 +20,7 @@
         }                                                \
     } while (0)
 
+hantek_acquisition_result_t result;
 
 static void prepare_config(hantek_config_t *cfg)
 {
@@ -54,6 +56,8 @@ static void test_triggered_capture(void)
     static uint8_t waveform[HANTEK_BUFFER_LEN];
     static uint8_t buffer[HANTEK_BUFFER_LEN];
 
+    static hantek_vertical_calibration_table_t calibration;
+
     static const uint8_t state_response[512] = {
         0x03, 0xC4
     };
@@ -73,6 +77,7 @@ static void test_triggered_capture(void)
     prepare_config(&cfg);
 
     /* Generate a synthetic rising edge. */
+
     for (size_t i = 0; i < sizeof(waveform); i++) {
         waveform[i] = (i < 2048) ? 128 : 182;
     }
@@ -97,13 +102,59 @@ static void test_triggered_capture(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    CHECK(hantek_acquisition_capture(
+    /* Prepare experimental calibration. */
+
+    hantek_vertical_calibration_init(&calibration);
+
+    hantek_vertical_calibration_t entry = {
+        .zero_intercept = 28.0,
+        .zero_slope = 0.78,
+        .volts_per_count = 0.005,
+
+        .position_min = 0,
+        .position_max = 255,
+
+        .offset_valid = true,
+        .gain_valid = true
+    };
+
+    CHECK(hantek_vertical_calibration_set(
+        &calibration,
+        0,
+        cfg.channels[0].vdiv,
+        hantek_config_channel_mode(&cfg),
+        &entry) == HANTEK_OK);
+
+    /* Perform acquisition. */
+
+    CHECK(hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        &calibration,
         buffer,
         sizeof(buffer),
         2000,
-        &frame) == HANTEK_OK);
+        &frame,
+        &result) == HANTEK_OK);
+
+    CHECK(result.cleanup_status == HANTEK_OK);
+    CHECK(!result.recovery_required);
+
+    /* Verify effective scaling coefficients. */
+
+    const double expected_zero =
+        entry.zero_intercept +
+        entry.zero_slope * cfg.channels[0].position;
+
+    const double expected_gain = 0.005;
+
+    CHECK(fabs(
+        frame.scaling[0].zero_code -
+        expected_zero) < 1e-9);
+
+    CHECK(fabs(
+        frame.scaling[0].volts_per_count -
+        expected_gain) < 1e-9);
 
     /* Verify frame metadata. */
 
@@ -125,16 +176,89 @@ static void test_triggered_capture(void)
 
     CHECK(frame.trigger_sample == 2048);
 
-    /* Verify waveform data. */
+    /* Verify waveform data and voltage conversion. */
 
     for (uint32_t i = 0; i < frame.sample_count; i++) {
+
         uint8_t sample;
+        double voltage;
 
         CHECK(hantek_frame_get_sample(
             &frame, 0, i, &sample) == HANTEK_OK);
 
         CHECK(sample == waveform[i]);
+
+        CHECK(hantek_frame_get_voltage(
+            &frame, 0, i, &voltage) == HANTEK_OK);
+
+        double expected =
+            ((double)waveform[i] - expected_zero)
+            * expected_gain;
+
+        CHECK(fabs(voltage - expected) < 1e-9);
     }
+
+    /* Verify invalid voltage requests. */
+
+    double voltage;
+
+    CHECK(hantek_frame_get_voltage(
+        NULL, 0, 0, &voltage) != HANTEK_OK);
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 0, 0, NULL) != HANTEK_OK);
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 1, 0, &voltage) != HANTEK_OK);
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 4, 0, &voltage) != HANTEK_OK);
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 0, frame.sample_count, &voltage)
+        != HANTEK_OK);
+
+    /* Verify frame independence from calibration. */
+
+    double voltage_before;
+    double voltage_after;
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 0, 0, &voltage_before) == HANTEK_OK);
+
+    entry.zero_intercept = 40.0;
+    entry.volts_per_count = 0.01;
+
+    CHECK(hantek_vertical_calibration_set(
+        &calibration,
+        0,
+        cfg.channels[0].vdiv,
+        hantek_config_channel_mode(&cfg),
+        &entry) == HANTEK_OK);
+
+    CHECK(fabs(
+        frame.scaling[0].zero_code -
+        expected_zero) < 1e-9);
+
+    CHECK(fabs(
+        frame.scaling[0].volts_per_count -
+        expected_gain) < 1e-9);
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 0, 0, &voltage_after) == HANTEK_OK);
+
+    CHECK(voltage_before == voltage_after);
+
+    /* Verify frame independence from configuration. */
+
+    cfg.channels[0].vdiv = HANTEK_VDIV_10V;
+    cfg.channels[0].position = 200;
+    cfg.timebase = 0;
+
+    CHECK(hantek_frame_get_voltage(
+        &frame, 0, 0, &voltage_after) == HANTEK_OK);
+
+    CHECK(voltage_before == voltage_after);
 
     /* All scripted responses must be consumed. */
 
@@ -194,13 +318,15 @@ static void test_untriggered_capture(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    CHECK(hantek_acquisition_capture(
+    CHECK(hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame) == HANTEK_OK);
+        &frame,
+        &result) == HANTEK_OK);
 
     /* Verify frame metadata. */
 
@@ -335,13 +461,15 @@ static void test_channel_mask(uint8_t mask)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    CHECK(hantek_acquisition_capture(
+    CHECK(hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame) == HANTEK_OK);
+        &frame,
+        &result) == HANTEK_OK);
 
     /* Verify frame metadata. */
 
@@ -480,13 +608,15 @@ static void test_partial_reads(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    CHECK(hantek_acquisition_capture(
+    CHECK(hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame) == HANTEK_OK);
+        &frame,
+        &result) == HANTEK_OK);
 
     /* Verify frame metadata. */
 
@@ -593,13 +723,15 @@ static void test_buffer_wraparound(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    CHECK(hantek_acquisition_capture(
+    CHECK(hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame) == HANTEK_OK);
+        &frame,
+        &result) == HANTEK_OK);
 
     /* Verify circular address calculation. */
 
@@ -710,15 +842,19 @@ static void test_zero_length_read(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    int rc = hantek_acquisition_capture(
+    int rc = hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame);
+        &frame,
+        &result);
 
     CHECK(rc == HANTEK_ERR_PROTOCOL);
+    CHECK(result.cleanup_status == HANTEK_OK);
+    CHECK(result.recovery_required);
 
     /* No valid frame should be returned. */
 
@@ -801,13 +937,15 @@ static void test_communication_error(void)
      * to identify the waveform read call.
      */
 
-    CHECK(hantek_acquisition_capture(
+    CHECK(hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame) == HANTEK_OK);
+        &frame,
+        &result) == HANTEK_OK);
 
     size_t fail_at = SIZE_MAX;
 
@@ -851,17 +989,21 @@ static void test_communication_error(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    int rc = hantek_acquisition_capture(
+    int rc = hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         2000,
-        &frame);
+        &frame,
+        &result);
 
     /* Original transport error must be preserved. */
 
     CHECK(rc == transport_error);
+    CHECK(result.cleanup_status == HANTEK_OK);
+    CHECK(result.recovery_required);
 
     /* Previous successful frame must be invalidated. */
 
@@ -938,17 +1080,21 @@ static void test_acquisition_timeout(void)
         transport_mock_get_transport(&mock))
         == HANTEK_OK);
 
-    int rc = hantek_acquisition_capture(
+    int rc = hantek_acquisition_capture_ex(
         &proto,
         &cfg,
+        NULL,
         buffer,
         sizeof(buffer),
         timeout_ms,
-        &frame);
+        &frame,
+        &result);
 
     /* Verify timeout result. */
 
     CHECK(rc == HANTEK_ERR_TIMEOUT);
+    CHECK(result.cleanup_status == HANTEK_OK);
+    CHECK(!result.recovery_required);
 
     /* No valid frame must be returned. */
 
@@ -1016,6 +1162,273 @@ static void test_acquisition_timeout(void)
     printf("test_acquisition_timeout: PASS\n");
 }
 
+static void test_timeout_cleanup_failure(void)
+{
+    static transport_mock_t mock;
+    static uint8_t buffer[HANTEK_BUFFER_LEN];
+
+    static const uint8_t state_response[512] = {
+        0x00, 0xC4
+    };
+
+    hantek_protocol_t proto;
+    hantek_config_t cfg;
+    hantek_frame_t frame;
+    hantek_acquisition_result_t result;
+
+    const uint32_t timeout_ms = 100;
+    const int cleanup_error = -4;
+
+    size_t stop_call = SIZE_MAX;
+
+    /*
+     * First pass: identify the STOP command.
+     * Second pass: inject a failure into it.
+     */
+
+    for (unsigned pass = 0; pass < 2; pass++) {
+
+        transport_mock_init(&mock);
+        transport_mock_set_strict(&mock, true);
+
+        prepare_config(&cfg);
+
+        cfg.trigger.sweep = HANTEK_TRIGGER_NORMAL;
+
+        for (unsigned i = 0; i < 6; i++) {
+
+            CHECK(transport_mock_queue_response(
+                &mock,
+                state_response,
+                sizeof(state_response)) == HANTEK_OK);
+        }
+
+        CHECK(hantek_protocol_init(
+            &proto,
+            transport_mock_get_transport(&mock))
+            == HANTEK_OK);
+
+        if (pass == 1) {
+
+            CHECK(stop_call != SIZE_MAX);
+
+            transport_mock_set_failure(
+                &mock,
+                stop_call,
+                cleanup_error);
+        }
+
+        int rc = hantek_acquisition_capture_ex(
+            &proto,
+            &cfg,
+            NULL,
+            buffer,
+            sizeof(buffer),
+            timeout_ms,
+            &frame,
+            &result);
+
+        /*
+         * The original timeout must be preserved
+         * regardless of the cleanup result.
+         */
+
+        CHECK(rc == HANTEK_ERR_TIMEOUT);
+
+        CHECK(frame.data == NULL);
+        CHECK(frame.sample_count == 0);
+
+        CHECK(mock.response_next == 6);
+
+        if (pass == 0) {
+
+            CHECK(result.cleanup_status == HANTEK_OK);
+            CHECK(!result.recovery_required);
+
+            for (size_t i = 0; i < mock.call_count; i++) {
+
+                const mock_call_t *call =
+                    &mock.calls[i];
+
+                if (call->type == MOCK_BULK_OUT &&
+                    call->len == 4 &&
+                    call->data[0] == 0x03 &&
+                    call->data[1] == 0x00 &&
+                    call->data[2] == 0x04 &&
+                    call->data[3] == 0x00) {
+
+                    stop_call = i;
+                    break;
+                }
+            }
+
+            CHECK(stop_call != SIZE_MAX);
+
+        } else {
+
+            CHECK(result.cleanup_status == cleanup_error);
+            CHECK(result.recovery_required);
+        }
+    }
+
+    puts("test_timeout_cleanup_failure: PASS");
+}
+
+static void test_start_failure(void)
+{
+    static transport_mock_t mock;
+    static uint8_t buffer[HANTEK_BUFFER_LEN];
+
+    hantek_protocol_t proto;
+    hantek_config_t cfg;
+    hantek_frame_t frame;
+    hantek_acquisition_result_t result;
+
+    const int start_error = -1;
+    const int cleanup_error = -4;
+
+    size_t stop_call = SIZE_MAX;
+
+    for (unsigned pass = 0; pass < 2; pass++) {
+
+        transport_mock_init(&mock);
+        transport_mock_set_strict(&mock, true);
+
+        prepare_config(&cfg);
+
+        CHECK(hantek_protocol_init(
+            &proto,
+            transport_mock_get_transport(&mock))
+            == HANTEK_OK);
+
+        /*
+         * Fail the first transport operation
+         * of the acquisition start command.
+         */
+
+        transport_mock_set_failure(
+            &mock,
+            mock.call_count,
+            start_error);
+
+        if (pass == 1) {
+
+            CHECK(stop_call != SIZE_MAX);
+
+            transport_mock_set_second_failure(
+                &mock,
+                stop_call,
+                cleanup_error);
+        }
+
+        int rc = hantek_acquisition_capture_ex(
+            &proto,
+            &cfg,
+            NULL,
+            buffer,
+            sizeof(buffer),
+            100,
+            &frame,
+            &result);
+
+        CHECK(rc == start_error);
+        CHECK(result.recovery_required);
+
+        CHECK(frame.data == NULL);
+        CHECK(frame.sample_count == 0);
+
+        CHECK(mock.response_next == 0);
+
+        if (pass == 0) {
+
+            CHECK(result.cleanup_status == HANTEK_OK);
+
+            for (size_t i = 0; i < mock.call_count; i++) {
+
+                const mock_call_t *call =
+                    &mock.calls[i];
+
+                if (call->type == MOCK_BULK_OUT &&
+                    call->len == 4 &&
+                    call->data[0] == 0x03 &&
+                    call->data[1] == 0x00 &&
+                    call->data[2] == 0x04 &&
+                    call->data[3] == 0x00) {
+
+                    stop_call = i;
+                    break;
+                }
+            }
+
+            CHECK(stop_call != SIZE_MAX);
+
+        } else {
+
+            CHECK(result.cleanup_status == cleanup_error);
+        }
+    }
+
+    puts("test_start_failure: PASS");
+}
+
+static void test_capture_validation(void)
+{
+    static transport_mock_t mock;
+    static uint8_t buffer[HANTEK_BUFFER_LEN];
+
+    hantek_protocol_t proto;
+    hantek_config_t cfg;
+    hantek_frame_t frame;
+    hantek_acquisition_result_t result;
+
+    transport_mock_init(&mock);
+
+    prepare_config(&cfg);
+
+    CHECK(hantek_protocol_init(
+        &proto,
+        transport_mock_get_transport(&mock))
+        == HANTEK_OK);
+
+    size_t initial_calls = mock.call_count;
+
+    /* Invalid timeout. */
+
+    CHECK(hantek_acquisition_capture_ex(
+        &proto,
+        &cfg,
+        NULL,
+        buffer,
+        sizeof(buffer),
+        0,
+        &frame,
+        &result) == HANTEK_ERR_INVALID_PARAMETER);
+
+    CHECK(result.cleanup_status == HANTEK_OK);
+    CHECK(!result.recovery_required);
+
+    /* Insufficient buffer capacity. */
+
+    CHECK(hantek_acquisition_capture_ex(
+        &proto,
+        &cfg,
+        NULL,
+        buffer,
+        sizeof(buffer) - 1,
+        100,
+        &frame,
+        &result) == HANTEK_ERR_BUFFER_TOO_SMALL);
+
+    CHECK(result.cleanup_status == HANTEK_OK);
+    CHECK(!result.recovery_required);
+
+    /* No hardware operations are permitted. */
+
+    CHECK(mock.call_count == initial_calls);
+
+    puts("test_capture_validation: PASS");
+}
+
 int main(void)
 {
     test_triggered_capture();
@@ -1030,6 +1443,9 @@ int main(void)
     test_buffer_wraparound();
     test_communication_error();
     test_acquisition_timeout();
+    test_timeout_cleanup_failure();
+    test_start_failure();
+    test_capture_validation();
 
     printf("All acquisition tests passed\n");
 

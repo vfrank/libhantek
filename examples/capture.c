@@ -352,6 +352,7 @@ int main(int argc, char *argv[])
     ret = hantek_acquisition_capture(
         &proto,
         &cfg,
+        NULL,
         waveform,
         sizeof(waveform),
         2000,
