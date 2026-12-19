@@ -1208,7 +1208,7 @@ static void test_mock_generated_capture(void)
     CHECK(frame.sample_count ==
           HANTEK_BUFFER_LEN);
 
-    CHECK(fixture.generated_frames == 1);
+    CHECK(fixture.acquisition.generated_frames == 1);
 
     for (uint32_t i = 0;
          i < frame.sample_count;
@@ -1272,7 +1272,7 @@ static void test_mock_quick_zero_success(void)
 
     CHECK(report.mode == 4);
 
-    CHECK(fixture.generated_frames == 72);
+    CHECK(fixture.acquisition.generated_frames == 72);
 
     check_state(
         device,
@@ -1618,7 +1618,7 @@ static void test_mock_quick_zero_timeout(void)
     CHECK(report.restore_status ==
           HANTEK_OK);
 
-    CHECK(fixture.generated_frames == 6);
+    CHECK(fixture.acquisition.generated_frames == 6);
 
     /*
      * Verify acquisition cleanup.
@@ -1770,7 +1770,7 @@ static void test_mock_quick_zero_communication_failure(void)
     CHECK(report.restore_status ==
           HANTEK_ERR_INVALID_STATE);
 
-    CHECK(fixture.generated_frames == 6);
+    CHECK(fixture.acquisition.generated_frames == 6);
 
     check_state(
         device,
@@ -1918,7 +1918,7 @@ static void test_mock_quick_zero_restore_failure(void)
         CHECK(report.calibration_status ==
               HANTEK_OK);
 
-        CHECK(fixture.generated_frames == 72);
+        CHECK(fixture.acquisition.generated_frames == 72);
 
         for (unsigned ch = 0;
              ch < HANTEK_MAX_CHANNELS;

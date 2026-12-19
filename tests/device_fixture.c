@@ -19,7 +19,7 @@ static int generate_bulk_response(
     uint8_t *data,
     size_t len)
 {
-    device_fixture_t *fixture = ctx;
+   acquisition_simulator_t *sim = ctx;
 
     if (command->len < 2)
         return HANTEK_ERR_PROTOCOL;
@@ -32,19 +32,19 @@ static int generate_bulk_response(
 
        case 0x06: {
 
-                     if (fixture->generated_frames >=
-                           fixture->fail_after) {
+                     if (sim->generated_frames >=
+                           sim->fail_after) {
 
-                        return fixture->acquisition_error;
+                        return sim->acquisition_error;
                      }
 
                      if (len < 2)
                         return HANTEK_ERR_BUFFER_TOO_SMALL;
 
                      bool ready =
-                        fixture->acquisition_ready &&
-                        fixture->generated_frames <
-                        fixture->timeout_after;
+                        sim->ready &&
+                        sim->generated_frames <
+                        sim->timeout_after;
 
                      memset(data, 0, len);
 
@@ -89,17 +89,17 @@ static int generate_bulk_response(
             if (bytes != len)
                 return HANTEK_ERR_PROTOCOL;
 
-            uint8_t code = fixture->sample_code;
+            uint8_t code = sim->sample_code;
 
-            if (fixture->generated_frames >=
-                fixture->saturate_after) {
+            if (sim->generated_frames >=
+                sim->saturate_after) {
 
                 code = 255;
             }
 
             memset(data, code, len);
 
-            fixture->generated_frames++;
+            sim->generated_frames++;
 
             return (int)len;
         }
@@ -253,49 +253,51 @@ int device_fixture_open(
             &fixture->mock));
 }
 
-void device_fixture_set_failure(
-    device_fixture_t *fixture,
-    unsigned after_frames,
-    int error)
-{
-    fixture->fail_after = after_frames;
-    fixture->acquisition_error = error;
-}
-
 void device_fixture_enable_acquisition(
     device_fixture_t *fixture,
     uint8_t sample_code)
 {
-    fixture->sample_code = sample_code;
-
-    fixture->generated_frames = 0;
-
-    fixture->saturate_after = UINT_MAX;
-
-    fixture->acquisition_ready = true;
-
-    fixture->timeout_after = UINT_MAX;
-
-    fixture->fail_after = UINT_MAX;
-
-    fixture->acquisition_error = HANTEK_OK;
+    fixture->acquisition =
+        (acquisition_simulator_t) {
+            .sample_code = sample_code,
+            .generated_frames = 0,
+            .saturate_after = UINT_MAX,
+            .timeout_after = UINT_MAX,
+            .fail_after = UINT_MAX,
+            .acquisition_error = HANTEK_OK,
+            .ready = true
+        };
 
     transport_mock_set_bulk_generator(
         &fixture->mock,
         generate_bulk_response,
-        fixture);
-}
-
-void device_fixture_set_timeout(
-    device_fixture_t *fixture,
-    unsigned after_frames)
-{
-    fixture->timeout_after = after_frames;
+        &fixture->acquisition);
 }
 
 void device_fixture_set_saturation(
     device_fixture_t *fixture,
     unsigned after_frames)
 {
-    fixture->saturate_after = after_frames;
+    fixture->acquisition.saturate_after =
+        after_frames;
+}
+
+void device_fixture_set_timeout(
+    device_fixture_t *fixture,
+    unsigned after_frames)
+{
+    fixture->acquisition.timeout_after =
+        after_frames;
+}
+
+void device_fixture_set_failure(
+    device_fixture_t *fixture,
+    unsigned after_frames,
+    int error)
+{
+    fixture->acquisition.fail_after =
+        after_frames;
+
+    fixture->acquisition.acquisition_error =
+        error;
 }

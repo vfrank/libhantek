@@ -5,7 +5,18 @@
 #include "protocol.h"
 #include "transport_mock.h"
 
+typedef struct {
+    uint8_t sample_code;
+    unsigned generated_frames;
 
+    unsigned saturate_after;
+    unsigned timeout_after;
+    unsigned fail_after;
+
+    int acquisition_error;
+    bool ready;
+
+} acquisition_simulator_t;
 
 typedef struct {
     transport_mock_t mock;
@@ -22,19 +33,9 @@ typedef struct {
 
     /* Acquisition simulation. */
 
-    uint8_t sample_code;
-
-    unsigned generated_frames;
-
-    unsigned saturate_after;
-
     bool acquisition_ready;
 
-    unsigned timeout_after;
-
-    unsigned fail_after;
-
-    int acquisition_error;
+    acquisition_simulator_t acquisition;
 } device_fixture_t;
 
 int device_fixture_init(
