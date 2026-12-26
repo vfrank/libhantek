@@ -3,7 +3,6 @@
 
 #include "hantek_types.h"
 
-
 uint8_t hantek_config_channel_mask(
     const hantek_config_t *cfg
 );

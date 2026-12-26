@@ -1,5 +1,7 @@
 
 #include <string.h>
+#include <stdio.h>
+#include <inttypes.h>
 
 #include "scaling.h"
 #include "acquisition.h"
@@ -98,6 +100,89 @@ static int prepare_scaling(
     }
 
     return HANTEK_OK;
+}
+
+#define TRIGGER_SEARCH_RADIUS 32u
+
+static uint32_t refine_trigger_sample(
+    const hantek_frame_t *frame,
+    unsigned channel,
+    uint8_t level,
+    hantek_trigger_slope_t slope)
+{
+    uint32_t nominal = frame->trigger_sample;
+
+    if (!frame->triggered ||
+        frame->sample_count < 2)
+        return nominal;
+
+    if (slope != HANTEK_TRIGGER_RISING &&
+        slope != HANTEK_TRIGGER_FALLING)
+        return nominal;
+
+    uint32_t last = frame->sample_count - 1;
+
+    if (nominal > frame->sample_count)
+        return nominal;
+
+    uint32_t begin =
+        nominal > TRIGGER_SEARCH_RADIUS
+        ? nominal - TRIGGER_SEARCH_RADIUS
+        : 1u;
+
+    uint32_t end =
+        nominal + TRIGGER_SEARCH_RADIUS;
+
+    if (end > last)
+        end = last;
+
+    uint32_t best = nominal;
+    uint32_t best_distance = UINT32_MAX;
+
+    for (uint32_t i = begin; i <= end; i++) {
+
+        uint8_t prev;
+        uint8_t curr;
+
+        if (hantek_frame_get_sample(
+                frame, channel, i - 1, &prev)
+            != HANTEK_OK)
+            return nominal;
+
+        if (hantek_frame_get_sample(
+                frame, channel, i, &curr)
+            != HANTEK_OK)
+            return nominal;
+
+        bool crossing;
+
+        if (slope == HANTEK_TRIGGER_RISING) {
+
+            crossing =
+                prev < level && curr >= level;
+
+        } else {
+
+            crossing =
+                prev >= level && curr < level;
+        }
+
+        if (!crossing)
+            continue;
+
+        uint32_t distance =
+            i >= nominal
+            ? i - nominal
+            : nominal - i;
+
+        if (distance < best_distance) {
+
+            best_distance = distance;
+            best = i;
+        }
+    }
+
+    return best;
 }
 
 int hantek_acquisition_capture_ex(
@@ -274,6 +359,23 @@ int hantek_acquisition_capture_ex(
     frame->start_address = start_address;
 
     memcpy(frame->scaling, scaling, sizeof(scaling));
+
+    /* Refine hardware trigger position. */
+
+    if (frame->triggered) {
+
+       uint32_t nominal = frame->trigger_sample;
+
+       frame->trigger_sample = refine_trigger_sample(
+             frame,
+             cfg->trigger.source,
+             cfg->trigger.level,
+             cfg->trigger.slope);
+
+       int32_t correction =
+          (int32_t)frame->trigger_sample -
+          (int32_t)nominal;
+    }
 
     return HANTEK_OK;
 

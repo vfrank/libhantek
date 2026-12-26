@@ -1,4 +1,5 @@
 
+#include "hantek.h"
 #include "protocol.h"
 #include <string.h>
 #include <math.h>
@@ -570,13 +571,13 @@ int hantek_protocol_set_trigger_level(
     hantek_protocol_t *proto,
     uint8_t level)
 {
-    if (!proto || level > 228)
+    if (!proto || level > HANTEK_TRIGGER_LEVEL_MAX)
         return HANTEK_ERR_INVALID_PARAMETER;
 
     unsigned mid = level;
 
-    uint8_t hi = mid + 4 > 228
-               ? 228
+    uint8_t hi = mid + 4 > HANTEK_TRIGGER_LEVEL_MAX
+               ? HANTEK_TRIGGER_LEVEL_MAX
                : mid + 4;
 
     uint8_t lo = mid < 4

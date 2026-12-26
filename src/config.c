@@ -87,7 +87,7 @@ int hantek_config_validate(
     if (!cfg->channels[cfg->trigger.source].enabled)
         return HANTEK_ERR_INVALID_PARAMETER;
 
-    if (cfg->trigger.level > 228)
+    if (cfg->trigger.level > HANTEK_TRIGGER_LEVEL_MAX)
         return HANTEK_ERR_INVALID_PARAMETER;
 
     double hpos =

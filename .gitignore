@@ -1,3 +1,5 @@
 *.swp
-capture.csv
+*.csv
+*.png
+*.txt
 /build/

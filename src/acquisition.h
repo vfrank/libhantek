@@ -8,7 +8,7 @@
 
 #define HANTEK_STALE_FRAMES      16
 #define HANTEK_POLL_INTERVAL_MS  20
-
+#define HANTEK_TRIGGER_LEVEL_MAX 228u
 
 int hantek_frame_get_sample(
     const hantek_frame_t *frame,

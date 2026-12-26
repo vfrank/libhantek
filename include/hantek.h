@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+/* Device constrain constants */
+#define HANTEK_TRIGGER_LEVEL_MAX 228
+
 /* Opaque device context */
 
 typedef struct hantek_device hantek_device_t;
