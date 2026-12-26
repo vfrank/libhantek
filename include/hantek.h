@@ -63,6 +63,8 @@ int hantek_config_default(
     hantek_config_t *config
 );
 
+double hantek_config_sample_interval_ns(
+    const hantek_config_t *cfg);
 
 /* Waveform acquisition */
 
@@ -80,12 +82,6 @@ int hantek_frame_get_sample(
     unsigned channel,
     uint32_t index,
     uint8_t *sample);
-
-int hantek_frame_get_voltage(
-    const hantek_frame_t *frame,
-    unsigned channel,
-    uint32_t index,
-    double *voltage);
 
 int hantek_frame_get_voltage(
     const hantek_frame_t *frame,
@@ -133,6 +129,26 @@ int hantek_zero_load(
 int hantek_zero_get_timestamp(
     const hantek_device_t *device,
     int64_t *timestamp);
+
+bool hantek_recovery_required(
+    const hantek_device_t *device);
+
+/* Vertical scaling */
+
+int hantek_get_scaling(
+    const hantek_device_t *device,
+    const hantek_config_t *config,
+    unsigned channel,
+    hantek_scaling_t *scaling);
+
+double hantek_scaling_adc_to_voltage(
+    const hantek_scaling_t *scaling,
+    uint8_t code);
+
+int hantek_scaling_voltage_to_adc(
+    const hantek_scaling_t *scaling,
+    double voltage,
+    uint8_t *code);
 
 #ifdef __cplusplus
 }

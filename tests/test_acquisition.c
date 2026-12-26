@@ -385,6 +385,9 @@ static void test_channel_mask(uint8_t mask)
 
     prepare_config(&cfg);
 
+    /* Prevent software trigger refinement in this test. */
+    cfg.trigger.level = 0;
+
     unsigned count = 0;
 
     for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
@@ -696,6 +699,9 @@ static void test_buffer_wraparound(void)
     transport_mock_set_strict(&mock, true);
 
     prepare_config(&cfg);
+
+    /* Prevent software trigger refinement in this test. */
+    cfg.trigger.level = 0;
 
     for (size_t i = 0; i < sizeof(waveform); i++) {
         waveform[i] = (uint8_t)(

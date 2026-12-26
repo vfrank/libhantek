@@ -25,10 +25,21 @@ double hantek_scaling_adc_to_voltage(
     uint8_t code
 );
 
+int hantek_scaling_voltage_to_adc(
+    const hantek_scaling_t *scaling,
+    double voltage,
+    uint8_t *code);
+
 int hantek_scaling_init_calibrated(
     hantek_scaling_t *scaling,
     const hantek_channel_config_t *config,
     uint8_t mode,
     const hantek_vertical_calibration_t *calibration);
+
+int hantek_scaling_prepare_channel(
+    const hantek_config_t *config,
+    const hantek_vertical_calibration_table_t *calibration,
+    unsigned channel,
+    hantek_scaling_t *scaling);
 
 #endif /* HANTEK_SCALING_H */

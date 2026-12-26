@@ -73,27 +73,20 @@ static int prepare_scaling(
     const hantek_vertical_calibration_table_t *calibration,
     hantek_scaling_t scaling[HANTEK_MAX_CHANNELS])
 {
-    uint8_t mode = hantek_config_channel_mode(cfg);
-
-    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+    for (unsigned ch = 0;
+         ch < HANTEK_MAX_CHANNELS;
+         ch++) {
 
         scaling[ch] = (hantek_scaling_t){0};
 
         if (!cfg->channels[ch].enabled)
             continue;
 
-        const hantek_vertical_calibration_t *entry =
-            hantek_vertical_calibration_get(
-                calibration,
-                ch,
-                cfg->channels[ch].vdiv,
-                mode);
-
-        int rc = hantek_scaling_init_calibrated(
-            &scaling[ch],
-            &cfg->channels[ch],
-            mode,
-            entry);
+        int rc = hantek_scaling_prepare_channel(
+            cfg,
+            calibration,
+            ch,
+            &scaling[ch]);
 
         if (rc != HANTEK_OK)
             return rc;
@@ -372,9 +365,6 @@ int hantek_acquisition_capture_ex(
              cfg->trigger.level,
              cfg->trigger.slope);
 
-       int32_t correction =
-          (int32_t)frame->trigger_sample -
-          (int32_t)nominal;
     }
 
     return HANTEK_OK;

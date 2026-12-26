@@ -1,5 +1,6 @@
 #include <math.h>
 
+#include "config.h"
 #include "scaling.h"
 #include "hantek_error.h"
 
@@ -194,6 +195,69 @@ int hantek_scaling_init_calibrated(
     }
 
     return HANTEK_OK;
+}
+
+int hantek_scaling_voltage_to_adc(
+    const hantek_scaling_t *scaling,
+    double voltage,
+    uint8_t *code)
+{
+    if (!scaling || !code)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (!isfinite(voltage) ||
+        !isfinite(scaling->zero_code) ||
+        !isfinite(scaling->volts_per_count) ||
+        scaling->volts_per_count <= 0.0)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    double raw =
+        scaling->zero_code +
+        voltage / scaling->volts_per_count;
+
+    raw = round(raw);
+
+    if (!isfinite(raw) ||
+        raw < 0.0 || raw > 255.0)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    *code = (uint8_t)raw;
+
+    return HANTEK_OK;
+}
+
+int hantek_scaling_prepare_channel(
+    const hantek_config_t *config,
+    const hantek_vertical_calibration_table_t *calibration,
+    unsigned channel,
+    hantek_scaling_t *scaling)
+{
+    if (!config ||
+        !scaling ||
+        channel >= HANTEK_MAX_CHANNELS)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    const hantek_channel_config_t *ch_cfg =
+        &config->channels[channel];
+
+    if (!ch_cfg->enabled)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    uint8_t mode =
+        hantek_config_channel_mode(config);
+
+    const hantek_vertical_calibration_t *entry =
+        hantek_vertical_calibration_get(
+            calibration,
+            channel,
+            ch_cfg->vdiv,
+            mode);
+
+    return hantek_scaling_init_calibrated(
+        scaling,
+        ch_cfg,
+        mode,
+        entry);
 }
 
 

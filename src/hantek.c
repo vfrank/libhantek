@@ -10,6 +10,7 @@
 #include "hardware.h"
 #include "config.h"
 #include "acquisition.h"
+#include "scaling.h"
 #include "vertical_calibration.h"
 #include "calibration_csv.h"
 #include "zero_correction.h"
@@ -539,6 +540,73 @@ int hantek_load_offset_calibration(
     return rc;
 }
 
+static int apply_runtime_correction(
+    const hantek_device_t *device,
+    const hantek_config_t *config,
+    unsigned channel,
+    hantek_scaling_t *scaling)
+{
+    const hantek_channel_config_t *ch_cfg =
+        &config->channels[channel];
+
+    if (!ch_cfg->enabled ||
+        ch_cfg->position != 128 ||
+        ch_cfg->coupling != HANTEK_COUPLING_DC ||
+        ch_cfg->bandwidth_limit)
+        return HANTEK_OK;
+
+    uint8_t mode =
+        hantek_config_channel_mode(config);
+
+    return hantek_zero_correction_apply(
+        &device->zero_correction,
+        channel,
+        ch_cfg->vdiv,
+        mode,
+        scaling);
+}
+
+int hantek_get_scaling(
+    const hantek_device_t *device,
+    const hantek_config_t *config,
+    unsigned channel,
+    hantek_scaling_t *scaling)
+{
+    if (!device ||
+        !config ||
+        !scaling ||
+        channel >= HANTEK_MAX_CHANNELS)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    hantek_scaling_t result;
+
+    int rc = hantek_scaling_prepare_channel(
+        config,
+        &device->vertical_calibration,
+        channel,
+        &result);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    rc = apply_runtime_correction(
+        device,
+        config,
+        channel,
+        &result);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    *scaling = result;
+
+    return HANTEK_OK;
+}
+
 int hantek_capture(
     hantek_device_t *device,
     uint8_t *buffer,
@@ -559,44 +627,23 @@ int hantek_capture(
         return HANTEK_ERR_INVALID_STATE;
 
     int rc = capture_raw(
-          device,
-          buffer,
-          capacity,
-          timeout_ms,
-          frame);
+        device,
+        buffer,
+        capacity,
+        timeout_ms,
+        frame);
 
     if (rc != HANTEK_OK)
         return rc;
-
-    uint8_t mode =
-        hantek_config_channel_mode(&device->config);
 
     for (unsigned ch = 0;
          ch < HANTEK_MAX_CHANNELS;
          ch++) {
 
-        const hantek_channel_config_t *ch_cfg =
-            &device->config.channels[ch];
-
-        if (!ch_cfg->enabled)
-            continue;
-
-        /*
-         * Initially, range-specific corrections
-         * are used only at position 128,
-         * with DC coupling and full bandwidth.
-         */
-
-        if (ch_cfg->position != 128 ||
-            ch_cfg->coupling != HANTEK_COUPLING_DC ||
-            ch_cfg->bandwidth_limit)
-            continue;
-
-        rc = hantek_zero_correction_apply(
-            &device->zero_correction,
+        rc = apply_runtime_correction(
+            device,
+            &device->config,
             ch,
-            ch_cfg->vdiv,
-            mode,
             &frame->scaling[ch]);
 
         if (rc != HANTEK_OK) {
@@ -1112,5 +1159,12 @@ int hantek_zero_get_timestamp(
     *timestamp = device->zero_timestamp;
 
     return HANTEK_OK;
+}
+
+bool hantek_recovery_required(
+    const hantek_device_t *device)
+{
+    return device == NULL ||
+           device->state == HANTEK_DEVICE_ERROR;
 }
 
