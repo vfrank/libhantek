@@ -7,6 +7,8 @@
 #include "acquisition.h"
 #include "hantek_error.h"
 
+#define TRIGGER_SEARCH_RADIUS 128u
+
 
 static uint64_t monotonic_ms(
     const hantek_protocol_t *proto)
@@ -94,8 +96,6 @@ static int prepare_scaling(
 
     return HANTEK_OK;
 }
-
-#define TRIGGER_SEARCH_RADIUS 32u
 
 static uint32_t refine_trigger_sample(
     const hantek_frame_t *frame,

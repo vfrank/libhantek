@@ -3,6 +3,7 @@
 #include "protocol.h"
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 #include "hantek_error.h"
 
 
