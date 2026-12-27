@@ -444,3 +444,23 @@ target_compile_options(characterize_zero
     PRIVATE -Wall -Wextra -Wpedantic
 )
 
+add_executable(full_zero examples/full_zero.c)
+
+target_link_libraries(full_zero PRIVATE hantek m)
+
+target_compile_options(full_zero
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
+add_executable(validate_full_zero
+    examples/validate_full_zero.c
+)
+
+target_link_libraries(validate_full_zero
+    PRIVATE hantek m
+)
+
+target_compile_options(validate_full_zero
+    PRIVATE -Wall -Wextra -Wpedantic
+)
+
