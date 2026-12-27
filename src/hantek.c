@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
 
 #include "hantek.h"
 
@@ -98,11 +99,13 @@ static void update_zero_timestamp(
 #define HANTEK_QUICK_ZERO_REPEATS   5
 #define HANTEK_QUICK_ZERO_SETTLING  1
 
-static int measure_zero_range(
+static int measure_zero_range_ex(
     hantek_device_t *device,
     uint8_t *buffer,
     size_t capacity,
     uint32_t timeout_ms,
+    unsigned settling,
+    unsigned repeats,
     hantek_zero_measurement_t *measurement)
 {
     hantek_frame_t frame;
@@ -114,7 +117,7 @@ static int measure_zero_range(
      */
 
     for (unsigned i = 0;
-          i < HANTEK_QUICK_ZERO_SETTLING; i++) {
+          i < settling; i++) {
 
        int rc = capture_raw(
              device,
@@ -132,7 +135,7 @@ static int measure_zero_range(
      */
 
     for (unsigned i = 0;
-         i < HANTEK_QUICK_ZERO_REPEATS; i++) {
+         i < repeats; i++) {
 
        int rc = capture_raw(
              device,
@@ -153,6 +156,20 @@ static int measure_zero_range(
     }
 
     return HANTEK_OK;
+}
+
+static int measure_zero_range(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_measurement_t *measurement)
+{
+    return measure_zero_range_ex(
+        device, buffer, capacity, timeout_ms,
+        HANTEK_QUICK_ZERO_SETTLING,
+        HANTEK_QUICK_ZERO_REPEATS,
+        measurement);
 }
 
 static void make_zero_result(
@@ -1077,6 +1094,361 @@ int hantek_zero_calibrate_all(
 
     return HANTEK_OK;
 }
+
+/*
+ * Full zero calibration. ADC mode 2 at 2mV/div is measured
+ * with every channel mask; each applicable mask has equal
+ * weight in the final channel correction.
+ */
+
+#define FULL_ZERO_MODE1_TIMEBASE      3u
+#define FULL_ZERO_MODE2_TIMEBASE      7u
+#define FULL_ZERO_MODE4_TIMEBASE      HANTEK_QUICK_ZERO_TIMEBASE
+#define FULL_ZERO_SENSITIVE_SETTLING 5u
+#define FULL_ZERO_SENSITIVE_REPEATS  20u
+
+static const uint8_t full_zero_modes[] = {1, 2, 4};
+
+static const uint8_t full_zero_masks1[] = {
+    0x01, 0x02, 0x04, 0x08
+};
+
+static const uint8_t full_zero_masks2[] = {
+    0x03, 0x0C
+};
+
+static const uint8_t full_zero_masks2_sensitive[] = {
+    0x01, 0x02, 0x04, 0x08,
+    0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C
+};
+
+static const uint8_t full_zero_masks4[] = {0x0F};
+
+
+static unsigned full_zero_expected_measurements(
+    hantek_vdiv_t vdiv,
+    uint8_t mode)
+{
+    return vdiv == HANTEK_VDIV_2MV && mode == 2
+        ? 4u : 1u;
+}
+
+
+static int full_zero_measure_case(
+    hantek_device_t *device,
+    hantek_config_t *cfg,
+    hantek_vdiv_t vdiv,
+    unsigned mode_index,
+    unsigned bw,
+    uint8_t mask,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_full_report_t *report)
+{
+    bool source_selected = false;
+
+    uint8_t mode = full_zero_modes[mode_index];
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        hantek_channel_config_t *c = &cfg->channels[ch];
+
+        c->enabled = (mask & (1u << ch)) != 0;
+        c->vdiv = vdiv;
+        c->position = 128;
+        c->coupling = HANTEK_COUPLING_DC;
+        c->bandwidth_limit = bw != 0;
+
+        if (c->enabled && !source_selected) {
+
+            cfg->trigger.source = (uint8_t)ch;
+            source_selected = true;
+        }
+    }
+
+    if (hantek_config_channel_mode(cfg) != mode ||
+        hantek_config_channel_mask(cfg) != mask)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    int rc = hantek_configure(device, cfg);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    bool sensitive =
+        vdiv == HANTEK_VDIV_2MV && mode == 2;
+
+    unsigned settling = sensitive
+        ? FULL_ZERO_SENSITIVE_SETTLING
+        : HANTEK_QUICK_ZERO_SETTLING;
+
+    unsigned repeats = sensitive
+        ? FULL_ZERO_SENSITIVE_REPEATS
+        : HANTEK_QUICK_ZERO_REPEATS;
+
+    hantek_zero_measurement_t measurement;
+
+    rc = measure_zero_range_ex(
+        device, buffer, capacity, timeout_ms,
+        settling, repeats, &measurement);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    if (measurement.channel_mask != mask ||
+        measurement.frame_count != repeats)
+        return HANTEK_ERR_PROTOCOL;
+
+    unsigned expected =
+        full_zero_expected_measurements(vdiv, mode);
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        if (!(mask & (1u << ch)))
+            continue;
+
+        hantek_zero_full_result_t *r =
+            &report->results[ch][vdiv][mode_index][bw];
+
+        const hantek_zero_channel_measurement_t *m =
+            &measurement.channels[ch];
+
+        r->sample_count += m->samples.count;
+        report->processed_samples += m->samples.count;
+
+        if (m->saturated && !r->saturated) {
+
+            r->saturated = true;
+            report->saturated_coefficients++;
+        }
+
+        double correction;
+
+        rc = hantek_zero_measurement_get_correction(
+            &measurement, ch, &correction);
+
+        if (rc != HANTEK_OK)
+            return rc;
+
+        if (!isfinite(correction) || fabs(correction) > 255.0 ||
+            r->measurements >= expected)
+            return HANTEK_ERR_BAD_CALIBRATION;
+
+        if (r->measurements == 0) {
+
+            r->min_correction = correction;
+            r->max_correction = correction;
+
+        } else {
+
+            if (correction < r->min_correction)
+                r->min_correction = correction;
+
+            if (correction > r->max_correction)
+                r->max_correction = correction;
+        }
+
+        /*
+         * Equal weight per channel mask, not per raw sample.
+         * Average incrementally to avoid a second table.
+         */
+        r->measurements++;
+
+        r->correction +=
+            (correction - r->correction) / r->measurements;
+
+        if (r->measurements == expected) {
+
+            r->valid = true;
+            report->valid_coefficients++;
+        }
+    }
+
+    report->completed_configurations++;
+
+    return HANTEK_OK;
+}
+
+
+int hantek_zero_calibrate_full(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_full_report_t *report)
+{
+    if (!report)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    *report = (hantek_zero_full_report_t){0};
+
+    if (!device || !buffer || timeout_ms == 0) {
+
+        report->calibration_status = HANTEK_ERR_INVALID_PARAMETER;
+        return report->calibration_status;
+    }
+
+    if (device->state != HANTEK_DEVICE_CONFIGURED) {
+
+        report->calibration_status = HANTEK_ERR_INVALID_STATE;
+        return report->calibration_status;
+    }
+
+    if (capacity < HANTEK_MAX_FRAME_BYTES) {
+
+        report->calibration_status = HANTEK_ERR_BUFFER_TOO_SMALL;
+        return report->calibration_status;
+    }
+
+    int64_t timestamp = current_timestamp();
+
+    if (timestamp == 0) {
+
+        report->calibration_status = HANTEK_ERR_FILE_IO;
+        return report->calibration_status;
+    }
+
+    const hantek_config_t saved_config = device->config;
+
+    hantek_config_t cfg = saved_config;
+
+    cfg.buffer_len = HANTEK_BUFFER_LEN;
+    cfg.trigger.level = 128;
+    cfg.trigger.sweep = HANTEK_TRIGGER_AUTO;
+    cfg.trigger.slope = HANTEK_TRIGGER_RISING;
+    cfg.trigger.horizontal_position_percent = 50.0;
+
+    hantek_zero_correction_t pending;
+    hantek_zero_correction_init(&pending);
+
+    int rc = HANTEK_OK;
+
+    for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++) {
+
+        for (unsigned bw = 0; bw < HANTEK_BW_MODE_COUNT; bw++) {
+
+            for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++) {
+
+                const uint8_t *masks;
+                size_t count;
+
+                switch (full_zero_modes[m]) {
+
+                    case 1:
+                        cfg.timebase = FULL_ZERO_MODE1_TIMEBASE;
+                        masks = full_zero_masks1;
+                        count = sizeof(full_zero_masks1);
+                        break;
+
+                    case 2:
+                        cfg.timebase = FULL_ZERO_MODE2_TIMEBASE;
+
+                        if (v == HANTEK_VDIV_2MV) {
+
+                            masks = full_zero_masks2_sensitive;
+                            count = sizeof(full_zero_masks2_sensitive);
+
+                        } else {
+
+                            masks = full_zero_masks2;
+                            count = sizeof(full_zero_masks2);
+                        }
+                        break;
+
+                    default:
+                        cfg.timebase = FULL_ZERO_MODE4_TIMEBASE;
+                        masks = full_zero_masks4;
+                        count = sizeof(full_zero_masks4);
+                        break;
+                }
+
+                for (size_t i = 0; i < count; i++) {
+
+                    rc = full_zero_measure_case(
+                        device, &cfg, (hantek_vdiv_t)v,
+                        m, bw, masks[i], buffer, capacity,
+                        timeout_ms, report);
+
+                    if (rc != HANTEK_OK)
+                        goto restore;
+                }
+            }
+        }
+    }
+
+    /*
+     * Build the new table only from completed measurements.
+     */
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+        for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++) {
+            for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++) {
+                for (unsigned bw = 0; bw < HANTEK_BW_MODE_COUNT; bw++) {
+
+                    const hantek_zero_full_result_t *r =
+                        &report->results[ch][v][m][bw];
+
+                    if (!r->valid || r->saturated ||
+                        r->measurements !=
+                            full_zero_expected_measurements(
+                                (hantek_vdiv_t)v, full_zero_modes[m])) {
+
+                        rc = HANTEK_ERR_BAD_CALIBRATION;
+                        goto restore;
+                    }
+
+                    rc = hantek_zero_correction_set(
+                        &pending, ch, (hantek_vdiv_t)v,
+                        full_zero_modes[m], bw != 0, r->correction);
+
+                    if (rc != HANTEK_OK)
+                        goto restore;
+                }
+            }
+        }
+    }
+
+    if (hantek_zero_correction_count(&pending) !=
+        HANTEK_MAX_CHANNELS * HANTEK_VDIV_COUNT *
+        HANTEK_ADC_MODE_COUNT * HANTEK_BW_MODE_COUNT)
+        rc = HANTEK_ERR_INCOMPLETE_CALIBRATION;
+
+restore:
+
+    report->calibration_status = rc;
+
+    /*
+     * Follow the existing recovery policy. Do not attempt
+     * more register writes when the hardware is unreliable.
+     */
+    if (device->state == HANTEK_DEVICE_ERROR) {
+
+        report->restore_status = HANTEK_ERR_INVALID_STATE;
+
+    } else {
+
+        report->restore_attempted = true;
+        report->restore_status =
+            hantek_configure(device, &saved_config);
+    }
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    if (report->restore_status != HANTEK_OK)
+        return report->restore_status;
+
+    /*
+     * Full calibration replaces every coefficient, so
+     * the old timestamp need not be preserved.
+     */
+    device->zero_correction = pending;
+    device->zero_timestamp = timestamp;
+    report->committed = true;
+
+    return HANTEK_OK;
+}
+
 
 int hantek_zero_save(
     const hantek_device_t *device,

@@ -180,4 +180,42 @@ typedef struct {
 } hantek_zero_report_t;
 
 
+/* Full calibration result for one correction-table key. */
+typedef struct {
+    uint64_t sample_count;
+    unsigned measurements;
+
+    double correction;
+    double min_correction;
+    double max_correction;
+
+    bool saturated;
+    bool valid;
+} hantek_zero_full_result_t;
+
+
+typedef struct {
+    /* Mode index: 0 = 1, 1 = 2, 2 = 4.
+     * BW index: 0 = OFF, 1 = ON.
+     */
+    hantek_zero_full_result_t results
+        [HANTEK_MAX_CHANNELS]
+        [HANTEK_VDIV_COUNT]
+        [HANTEK_ADC_MODE_COUNT]
+        [2];
+
+    uint64_t processed_samples;
+
+    unsigned completed_configurations;
+    unsigned valid_coefficients;
+    unsigned saturated_coefficients;
+
+    int calibration_status;
+    int restore_status;
+
+    bool restore_attempted;
+    bool committed;
+} hantek_zero_full_report_t;
+
+
 #endif /* HANTEK_TYPES_H */

@@ -118,6 +118,14 @@ int hantek_zero_calibrate_all(
     uint32_t timeout_ms,
     hantek_zero_report_t *report);
 
+/* All four inputs must be grounded before calibration. */
+int hantek_zero_calibrate_full(
+    hantek_device_t *device,
+    uint8_t *buffer,
+    size_t capacity,
+    uint32_t timeout_ms,
+    hantek_zero_full_report_t *report);
+
 int hantek_zero_save(
     const hantek_device_t *device,
     const char *filename);
