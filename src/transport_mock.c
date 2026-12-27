@@ -13,12 +13,18 @@ static int record_call(
     transport_mock_t *mock,
     const mock_call_t *call)
 {
-    if (mock->call_count >= MOCK_MAX_CALLS)
+    size_t capacity = mock->trace_buffer
+        ? mock->trace_capacity : MOCK_MAX_CALLS;
+
+    if (mock->call_count >= capacity)
         return HANTEK_ERR_BUFFER_TOO_SMALL;
 
     size_t index = mock->call_count++;
 
-    mock->calls[index] = *call;
+    mock_call_t *trace = mock->trace_buffer
+        ? mock->trace_buffer : mock->calls;
+
+    trace[index] = *call;
 
     if (call->type != MOCK_DELAY) {
 
@@ -415,6 +421,32 @@ void transport_mock_set_strict(
 {
     mock->strict_responses = enabled;
 }
+
+int transport_mock_set_trace_buffer(
+    transport_mock_t *mock,
+    mock_call_t *buffer,
+    size_t capacity)
+{
+    if (!mock || (buffer == NULL) != (capacity == 0))
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (mock->call_count != 0)
+        return HANTEK_ERR_INVALID_STATE;
+
+    mock->trace_buffer = buffer;
+    mock->trace_capacity = capacity;
+
+    return HANTEK_OK;
+}
+
+
+const mock_call_t *transport_mock_trace(
+    const transport_mock_t *mock)
+{
+    return mock->trace_buffer
+        ? mock->trace_buffer : mock->calls;
+}
+
 
 void transport_mock_reset_trace(
     transport_mock_t *mock)

@@ -57,6 +57,10 @@ typedef struct {
 
     size_t call_count;
 
+    /* Optional caller-owned trace storage. */
+    mock_call_t *trace_buffer;
+    size_t trace_capacity;
+
     size_t fail_at;
     int fail_error;
 
@@ -132,6 +136,18 @@ int transport_mock_add_control_response(
 void transport_mock_set_control_strict(
     transport_mock_t *mock,
     bool enabled);
+
+/*
+ * Select caller-owned trace storage after resetting the trace.
+ * NULL with capacity 0 restores the built-in buffer.
+ */
+int transport_mock_set_trace_buffer(
+    transport_mock_t *mock,
+    mock_call_t *buffer,
+    size_t capacity);
+
+const mock_call_t *transport_mock_trace(
+    const transport_mock_t *mock);
 
 void transport_mock_reset_trace(
     transport_mock_t *mock);

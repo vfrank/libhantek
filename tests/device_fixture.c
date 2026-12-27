@@ -95,6 +95,11 @@ static int generate_bulk_response(
                 sim->saturate_after) {
 
                 code = 255;
+
+            } else if (sim->sample_generator) {
+
+                code = sim->sample_generator(
+                    sim->sample_generator_ctx);
             }
 
             memset(data, code, len);
@@ -273,6 +278,16 @@ void device_fixture_enable_acquisition(
         generate_bulk_response,
         &fixture->acquisition);
 }
+
+void device_fixture_set_sample_generator(
+    device_fixture_t *fixture,
+    fixture_sample_generator_t generator,
+    void *ctx)
+{
+    fixture->acquisition.sample_generator = generator;
+    fixture->acquisition.sample_generator_ctx = ctx;
+}
+
 
 void device_fixture_set_saturation(
     device_fixture_t *fixture,

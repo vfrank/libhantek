@@ -1,7 +1,10 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <unistd.h>
 
 #include "hantek.h"
 #include "hantek_internal.h"
@@ -185,7 +188,7 @@ static size_t find_restore_call(
          i--) {
 
         const mock_call_t *call =
-            &mock->calls[i - 1];
+            &transport_mock_trace(mock)[i - 1];
 
         if (call->type == MOCK_BULK_IN) {
 
@@ -2022,6 +2025,477 @@ static void test_mock_quick_zero_restore_failure(void)
         "test_mock_quick_zero_restore_failure: PASS");
 }
 
+/* One shared large trace, used by long tests only. */
+#define FULL_TEST_TRACE_CAPACITY 65536u
+static mock_call_t full_test_trace[FULL_TEST_TRACE_CAPACITY];
+
+typedef double full_test_table_t
+    [HANTEK_MAX_CHANNELS][HANTEK_VDIV_COUNT][HANTEK_ADC_MODE_COUNT][2];
+
+static const uint8_t full_test_timebases[] = {3, 7, 15};
+
+
+static void enable_full_trace(device_fixture_t *fixture)
+{
+    transport_mock_reset_trace(&fixture->mock);
+
+    CHECK(transport_mock_set_trace_buffer(
+        &fixture->mock, full_test_trace,
+        FULL_TEST_TRACE_CAPACITY) == HANTEK_OK);
+}
+
+
+static void full_test_key_config(
+    hantek_config_t *cfg,
+    unsigned ch,
+    unsigned v,
+    unsigned m,
+    unsigned bw)
+{
+    CHECK(hantek_config_default(cfg) == HANTEK_OK);
+    cfg->timebase = full_test_timebases[m];
+
+    for (unsigned i = 0; i < HANTEK_MAX_CHANNELS; i++) {
+
+        cfg->channels[i].enabled = i == ch;
+        cfg->channels[i].position = 128;
+        cfg->channels[i].vdiv = (hantek_vdiv_t)v;
+        cfg->channels[i].coupling = HANTEK_COUPLING_DC;
+        cfg->channels[i].bandwidth_limit = bw != 0;
+    }
+
+    cfg->trigger.source = (uint8_t)ch;
+}
+
+
+static void full_test_check_config(
+    const hantek_config_t *a,
+    const hantek_config_t *b)
+{
+    CHECK(a->timebase == b->timebase);
+    CHECK(a->buffer_len == b->buffer_len);
+    CHECK(a->trigger.source == b->trigger.source);
+    CHECK(a->trigger.level == b->trigger.level);
+    CHECK(a->trigger.slope == b->trigger.slope);
+    CHECK(a->trigger.sweep == b->trigger.sweep);
+    CHECK(a->trigger.horizontal_position_percent ==
+          b->trigger.horizontal_position_percent);
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+
+        CHECK(a->channels[ch].enabled == b->channels[ch].enabled);
+        CHECK(a->channels[ch].vdiv == b->channels[ch].vdiv);
+        CHECK(a->channels[ch].position == b->channels[ch].position);
+        CHECK(a->channels[ch].coupling == b->channels[ch].coupling);
+        CHECK(a->channels[ch].bandwidth_limit ==
+              b->channels[ch].bandwidth_limit);
+    }
+}
+
+
+/*
+ * Synthetic code depends on the actual active configuration.
+ * At the sensitive range, add the actual channel mask.
+ * The callback performs no transport operations.
+ */
+static uint8_t full_test_sample(void *ctx)
+{
+    hantek_device_t *device = ctx;
+    hantek_config_t cfg;
+
+    CHECK(hantek_get_config(device, &cfg) == HANTEK_OK);
+
+    const hantek_channel_config_t *c =
+        &cfg.channels[cfg.trigger.source];
+
+    unsigned code = 120u + cfg.timebase + (unsigned)c->vdiv
+        + (c->bandwidth_limit ? 8u : 0u);
+
+    if (cfg.timebase == 7 && c->vdiv == HANTEK_VDIV_2MV) {
+
+        for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++) {
+
+            if (cfg.channels[ch].enabled)
+                code += 1u << ch;
+        }
+    }
+
+    CHECK(code < 255u);
+    return (uint8_t)code;
+}
+
+
+/* Obtain reference zero codes before any runtime calibration. */
+static void full_test_reference(
+    hantek_device_t *device,
+    full_test_table_t reference)
+{
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++)
+        for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++)
+            for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++)
+                for (unsigned bw = 0; bw < 2; bw++) {
+
+                    hantek_config_t cfg;
+                    hantek_scaling_t scaling;
+
+                    full_test_key_config(&cfg, ch, v, m, bw);
+
+                    CHECK(hantek_get_scaling(
+                        device, &cfg, ch, &scaling) == HANTEK_OK);
+
+                    reference[ch][v][m][bw] = scaling.zero_code;
+                }
+}
+
+
+/* Read all keys through the public API, including both BW modes. */
+static void full_test_check_table(
+    hantek_device_t *device,
+    full_test_table_t expected)
+{
+    hantek_config_t saved, cfg;
+
+    CHECK(hantek_get_config(device, &saved) == HANTEK_OK);
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++)
+        for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++)
+            for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++)
+                for (unsigned bw = 0; bw < 2; bw++) {
+
+                    full_test_key_config(&cfg, ch, v, m, bw);
+
+                    CHECK(hantek_configure(device, &cfg) == HANTEK_OK);
+
+                    double correction;
+
+                    CHECK(hantek_zero_get(
+                        device, ch, &correction) == HANTEK_OK);
+
+                    CHECK(fabs(correction -
+                        expected[ch][v][m][bw]) < 1e-9);
+                }
+
+    CHECK(hantek_configure(device, &saved) == HANTEK_OK);
+}
+
+
+static void test_mock_full_zero_success(void)
+{
+    static device_fixture_t fixture;
+    static uint8_t buffer[HANTEK_MAX_FRAME_BYTES];
+    static hantek_zero_full_report_t report;
+    full_test_table_t reference, expected;
+
+    hantek_device_t *device = open_configured_device(&fixture);
+    enable_full_trace(&fixture);
+
+    hantek_config_t saved, actual;
+
+    CHECK(hantek_get_config(device, &saved) == HANTEK_OK);
+
+    full_test_reference(device, reference);
+
+    device_fixture_enable_acquisition(&fixture, 132);
+    device_fixture_set_sample_generator(
+        &fixture, full_test_sample, device);
+
+    CHECK(hantek_zero_calibrate_full(
+        device, buffer, sizeof(buffer), 100, &report) == HANTEK_OK);
+
+    CHECK(report.committed);
+    CHECK(report.calibration_status == HANTEK_OK);
+    CHECK(report.restore_attempted);
+    CHECK(report.restore_status == HANTEK_OK);
+    CHECK(report.completed_configurations == 184);
+    CHECK(report.valid_coefficients == 288);
+    CHECK(report.saturated_coefficients == 0);
+    CHECK(fixture.acquisition.generated_frames == 1484);
+
+    CHECK(hantek_get_config(device, &actual) == HANTEK_OK);
+    full_test_check_config(&saved, &actual);
+
+    /* Independently computed mask statistics for each channel. */
+    static const double mean_mask[] = {4.5, 5.25, 6.75, 9.75};
+    static const unsigned min_mask[] = {1, 2, 4, 8};
+    static const unsigned max_mask[] = {9, 10, 12, 12};
+
+    uint64_t processed = 0;
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++)
+        for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++)
+            for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++)
+                for (unsigned bw = 0; bw < 2; bw++) {
+
+                    const hantek_zero_full_result_t *r =
+                        &report.results[ch][v][m][bw];
+
+                    bool averaged = v == HANTEK_VDIV_2MV && m == 1;
+                    double base = 120.0 + full_test_timebases[m]
+                        + v + 8u * bw - reference[ch][v][m][bw];
+
+                    double mean = base + (averaged ? mean_mask[ch] : 0);
+                    double minimum = base + (averaged ? min_mask[ch] : 0);
+                    double maximum = base + (averaged ? max_mask[ch] : 0);
+
+                    CHECK(r->valid && !r->saturated);
+                    CHECK(r->measurements == (averaged ? 4u : 1u));
+                    CHECK(r->sample_count ==
+                          (averaged ? 80u : 5u) * HANTEK_BUFFER_LEN);
+
+                    CHECK(fabs(r->correction - mean) < 1e-9);
+                    CHECK(fabs(r->min_correction - minimum) < 1e-9);
+                    CHECK(fabs(r->max_correction - maximum) < 1e-9);
+
+                    expected[ch][v][m][bw] = mean;
+                    processed += r->sample_count;
+                }
+
+    CHECK(processed == report.processed_samples);
+
+    printf("Full calibration transport calls: %zu\n",
+           fixture.mock.call_count);
+
+    transport_mock_reset_trace(&fixture.mock);
+    full_test_check_table(device, expected);
+
+    int64_t timestamp;
+
+    CHECK(hantek_zero_get_timestamp(device, &timestamp) == HANTEK_OK);
+
+    char filename[] = "/tmp/hantek-full-zero-XXXXXX";
+    int fd = mkstemp(filename);
+
+    CHECK(fd >= 0);
+    CHECK(close(fd) == 0);
+    CHECK(hantek_zero_save(device, filename) == HANTEK_OK);
+    hantek_destroy(device);
+
+    /*
+     * Reopen a fresh context with the same synthetic factory
+     * calibration. Verify the persisted 288 keys and timestamp.
+     */
+    device = open_configured_device(&fixture);
+    enable_full_trace(&fixture);
+
+    CHECK(hantek_zero_load(device, filename) == HANTEK_OK);
+    CHECK(unlink(filename) == 0);
+
+    int64_t loaded_timestamp;
+    CHECK(hantek_zero_get_timestamp(
+        device, &loaded_timestamp) == HANTEK_OK);
+    CHECK(loaded_timestamp == timestamp);
+
+    full_test_check_table(device, expected);
+
+    /*
+     * Quick calibration replaces exactly mode 4 / BW OFF.
+     */
+    transport_mock_reset_trace(&fixture.mock);
+    device_fixture_enable_acquisition(&fixture, 148);
+
+    hantek_zero_report_t quick;
+
+    CHECK(hantek_zero_calibrate_all(
+        device, buffer, sizeof(buffer), 100, &quick) == HANTEK_OK);
+
+    CHECK(quick.committed);
+    CHECK(fixture.acquisition.generated_frames == 72);
+
+    for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++)
+        for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++)
+            expected[ch][v][2][0] = 148.0 - reference[ch][v][2][0];
+
+    transport_mock_reset_trace(&fixture.mock);
+    full_test_check_table(device, expected);
+    CHECK(hantek_zero_get_timestamp(
+        device, &loaded_timestamp) == HANTEK_OK);
+    CHECK(loaded_timestamp == timestamp);
+
+    hantek_destroy(device);
+
+    puts("test_mock_full_zero_success: PASS (averaging, persistence, quick-zero preservation)");
+}
+
+
+static void test_mock_full_zero_rollback(void)
+{
+    static device_fixture_t fixture;
+    static uint8_t buffer[HANTEK_MAX_FRAME_BYTES];
+    static hantek_zero_full_report_t report;
+
+    hantek_device_t *device = open_configured_device(&fixture);
+    enable_full_trace(&fixture);
+
+    device_fixture_enable_acquisition(&fixture, 132);
+
+    hantek_zero_report_t quick;
+
+    CHECK(hantek_zero_calibrate_all(
+        device, buffer, sizeof(buffer), 100, &quick) == HANTEK_OK);
+
+    double before[HANTEK_MAX_CHANNELS][HANTEK_VDIV_COUNT];
+    double after[HANTEK_MAX_CHANNELS][HANTEK_VDIV_COUNT];
+
+    int64_t timestamp_before, timestamp_after;
+
+    CHECK(hantek_zero_get_timestamp(
+        device, &timestamp_before) == HANTEK_OK);
+
+    transport_mock_reset_trace(&fixture.mock);
+    read_all_zero_corrections(device, before);
+
+    hantek_config_t saved, actual;
+
+    CHECK(hantek_get_config(device, &saved) == HANTEK_OK);
+
+    for (unsigned pass = 0; pass < 2; pass++) {
+
+        transport_mock_reset_trace(&fixture.mock);
+        device_fixture_enable_acquisition(&fixture, 140);
+
+        if (pass == 0)
+            device_fixture_set_saturation(&fixture, 6);
+        else
+            device_fixture_set_timeout(&fixture, 6);
+
+        int expected_error = pass == 0
+            ? HANTEK_ERR_BAD_CALIBRATION : HANTEK_ERR_TIMEOUT;
+
+        CHECK(hantek_zero_calibrate_full(
+            device, buffer, sizeof(buffer), 100, &report) == expected_error);
+
+        CHECK(!report.committed);
+        CHECK(report.calibration_status == expected_error);
+        CHECK(report.completed_configurations == 1);
+        CHECK(report.valid_coefficients == 1);
+        CHECK(report.restore_attempted);
+        CHECK(report.restore_status == HANTEK_OK);
+        if (pass == 0)
+            CHECK(report.saturated_coefficients == 1);
+
+        CHECK(hantek_get_config(device, &actual) == HANTEK_OK);
+        full_test_check_config(&saved, &actual);
+
+        transport_mock_reset_trace(&fixture.mock);
+        read_all_zero_corrections(device, after);
+
+        for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++)
+            for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++)
+                CHECK(before[ch][v] == after[ch][v]);
+
+        /* The newly measured mode-1 coefficient must not exist. */
+        hantek_config_t cfg;
+        full_test_key_config(&cfg, 0, HANTEK_VDIV_2MV, 0, 0);
+        CHECK(hantek_configure(device, &cfg) == HANTEK_OK);
+        double correction;
+        CHECK(hantek_zero_get(device, 0, &correction) ==
+              HANTEK_ERR_INVALID_STATE);
+        CHECK(hantek_configure(device, &saved) == HANTEK_OK);
+
+        CHECK(hantek_zero_get_timestamp(
+            device, &timestamp_after) == HANTEK_OK);
+        CHECK(timestamp_after == timestamp_before);
+    }
+
+    hantek_destroy(device);
+    puts("test_mock_full_zero_rollback: PASS (saturation and timeout)");
+}
+
+
+static void test_mock_full_zero_restore_failure(void)
+{
+    static device_fixture_t fixture;
+    static uint8_t buffer[HANTEK_MAX_FRAME_BYTES];
+    static hantek_zero_full_report_t report;
+
+    size_t restore_call = SIZE_MAX;
+    const int transport_error = -4;
+
+    for (unsigned pass = 0; pass < 2; pass++) {
+
+        hantek_device_t *device = open_configured_device(&fixture);
+        enable_full_trace(&fixture);
+        device_fixture_enable_acquisition(&fixture, 132);
+
+        if (pass == 1)
+            transport_mock_set_failure(
+                &fixture.mock, restore_call, transport_error);
+
+        int rc = hantek_zero_calibrate_full(
+            device, buffer, sizeof(buffer), 100, &report);
+
+        CHECK(report.completed_configurations == 184);
+        CHECK(report.valid_coefficients == 288);
+        CHECK(report.calibration_status == HANTEK_OK);
+        CHECK(report.restore_attempted);
+        CHECK(fixture.acquisition.generated_frames == 1484);
+
+        if (pass == 0) {
+
+            CHECK(rc == HANTEK_OK && report.committed);
+
+            restore_call = find_restore_call(&fixture.mock);
+            CHECK(restore_call != SIZE_MAX);
+            CHECK(transport_mock_trace(&fixture.mock)
+                  [restore_call].type == MOCK_CONTROL_OUT);
+
+        } else {
+
+            CHECK(rc == transport_error);
+            CHECK(!report.committed);
+            CHECK(report.restore_status == transport_error);
+            check_state(device, HANTEK_DEVICE_ERROR);
+            CHECK(fixture.mock.call_count == restore_call + 1);
+        }
+
+        hantek_destroy(device);
+    }
+
+    puts("test_mock_full_zero_restore_failure: PASS");
+}
+
+
+static void test_mock_full_zero_invalid_parameters(void)
+{
+    static device_fixture_t fixture;
+    static uint8_t buffer[HANTEK_MAX_FRAME_BYTES];
+    static hantek_zero_full_report_t report;
+
+    hantek_device_t *device = open_configured_device(&fixture);
+
+    CHECK(hantek_zero_calibrate_full(
+        NULL, buffer, sizeof(buffer), 100, &report) ==
+        HANTEK_ERR_INVALID_PARAMETER);
+
+    CHECK(hantek_zero_calibrate_full(
+        device, NULL, sizeof(buffer), 100, &report) ==
+        HANTEK_ERR_INVALID_PARAMETER);
+
+    CHECK(hantek_zero_calibrate_full(
+        device, buffer, sizeof(buffer), 0, &report) ==
+        HANTEK_ERR_INVALID_PARAMETER);
+
+    CHECK(hantek_zero_calibrate_full(
+        device, buffer, sizeof(buffer), 100, NULL) ==
+        HANTEK_ERR_INVALID_PARAMETER);
+
+    CHECK(hantek_zero_calibrate_full(
+        device, buffer, sizeof(buffer) - 1, 100, &report) ==
+        HANTEK_ERR_BUFFER_TOO_SMALL);
+
+    CHECK(!report.committed && !report.restore_attempted);
+    CHECK(fixture.mock.call_count == 0);
+
+    hantek_close(device);
+    CHECK(hantek_zero_calibrate_full(
+        device, buffer, sizeof(buffer), 100, &report) ==
+        HANTEK_ERR_INVALID_STATE);
+
+    hantek_destroy(device);
+    puts("test_mock_full_zero_invalid_parameters: PASS");
+}
+
+
 int main(void)
 {
     test_create_destroy();
@@ -2061,6 +2535,11 @@ int main(void)
     test_mock_quick_zero_timeout();
     test_mock_quick_zero_communication_failure();
     test_mock_quick_zero_restore_failure();
+
+    test_mock_full_zero_invalid_parameters();
+    test_mock_full_zero_success();
+    test_mock_full_zero_rollback();
+    test_mock_full_zero_restore_failure();
 
     printf("All device tests passed\n");
 

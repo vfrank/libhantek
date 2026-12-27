@@ -5,8 +5,12 @@
 #include "protocol.h"
 #include "transport_mock.h"
 
+typedef uint8_t (*fixture_sample_generator_t)(void *ctx);
+
 typedef struct {
     uint8_t sample_code;
+    fixture_sample_generator_t sample_generator;
+    void *sample_generator_ctx;
     unsigned generated_frames;
 
     unsigned saturate_after;
@@ -48,6 +52,12 @@ int device_fixture_open(
 void device_fixture_enable_acquisition(
     device_fixture_t *fixture,
     uint8_t sample_code);
+
+/* Optional generator, evaluated for each waveform. */
+void device_fixture_set_sample_generator(
+    device_fixture_t *fixture,
+    fixture_sample_generator_t generator,
+    void *ctx);
 
 void device_fixture_set_saturation(
     device_fixture_t *fixture,
