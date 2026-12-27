@@ -49,18 +49,21 @@ int hantek_zero_correction_set(
     unsigned channel,
     hantek_vdiv_t vdiv,
     uint8_t mode,
+    bool bandwidth_limit,
     double correction)
 {
     if (zero == NULL ||
         !valid_indices(channel, vdiv, mode) ||
         !isfinite(correction) ||
         fabs(correction) > 255.0)
+
         return HANTEK_ERR_INVALID_PARAMETER;
 
     int index = mode_to_index(mode);
 
     hantek_zero_entry_t *entry =
-        &zero->entries[channel][vdiv][index];
+        &zero->entries[channel][vdiv][index]
+                      [bandwidth_limit];
 
     entry->correction = correction;
     entry->valid = true;
@@ -73,15 +76,18 @@ int hantek_zero_correction_clear(
     hantek_zero_correction_t *zero,
     unsigned channel,
     hantek_vdiv_t vdiv,
-    uint8_t mode)
+    uint8_t mode,
+    bool bandwidth_limit)
 {
     if (zero == NULL ||
         !valid_indices(channel, vdiv, mode))
+
         return HANTEK_ERR_INVALID_PARAMETER;
 
     int index = mode_to_index(mode);
 
-    zero->entries[channel][vdiv][index] =
+    zero->entries[channel][vdiv][index]
+                 [bandwidth_limit] =
         (hantek_zero_entry_t){0};
 
     return HANTEK_OK;
@@ -93,17 +99,20 @@ int hantek_zero_correction_get(
     unsigned channel,
     hantek_vdiv_t vdiv,
     uint8_t mode,
+    bool bandwidth_limit,
     double *correction)
 {
     if (zero == NULL ||
         correction == NULL ||
         !valid_indices(channel, vdiv, mode))
+
         return HANTEK_ERR_INVALID_PARAMETER;
 
     int index = mode_to_index(mode);
 
     const hantek_zero_entry_t *entry =
-        &zero->entries[channel][vdiv][index];
+        &zero->entries[channel][vdiv][index]
+                      [bandwidth_limit];
 
     if (!entry->valid)
         return HANTEK_ERR_INVALID_STATE;
@@ -119,23 +128,27 @@ int hantek_zero_correction_apply(
     unsigned channel,
     hantek_vdiv_t vdiv,
     uint8_t mode,
+    bool bandwidth_limit,
     hantek_scaling_t *scaling)
 {
     if (zero == NULL ||
         scaling == NULL ||
         !valid_indices(channel, vdiv, mode))
+
         return HANTEK_ERR_INVALID_PARAMETER;
 
     int index = mode_to_index(mode);
 
     const hantek_zero_entry_t *entry =
-        &zero->entries[channel][vdiv][index];
+        &zero->entries[channel][vdiv][index]
+                      [bandwidth_limit];
 
     if (entry->valid)
         scaling->zero_code += entry->correction;
 
     return HANTEK_OK;
 }
+
 
 unsigned hantek_zero_correction_count(
     const hantek_zero_correction_t *zero)
@@ -154,12 +167,16 @@ unsigned hantek_zero_correction_count(
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
 
-                if (zero->entries[ch][v][m].valid)
-                    count++;
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT;
+                     bw++) {
+
+                    if (zero->entries[ch][v][m][bw].valid)
+                        count++;
+                }
             }
         }
     }
 
     return count;
 }
-

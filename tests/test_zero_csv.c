@@ -36,11 +36,11 @@ static const uint8_t modes[] = {
 
 
 static const char valid_header[] =
-    "HANTEK_RUNTIME_ZERO,2\n"
+    "HANTEK_RUNTIME_ZERO,3\n"
     "serial,64C23442\n"
     "timestamp,1797590000\n"
     "baseline,123456789abcdef0\n"
-    "channel,mode,vdiv,correction\n";
+    "channel,mode,vdiv,bandwidth_limit,correction\n";
 
 static void write_file(const char *content)
 {
@@ -68,6 +68,7 @@ static void set_entry(
     unsigned channel,
     hantek_vdiv_t vdiv,
     uint8_t mode,
+    bool bandwidth_limit,
     double correction)
 {
     CHECK(hantek_zero_correction_set(
@@ -75,6 +76,7 @@ static void set_entry(
         channel,
         vdiv,
         mode,
+        bandwidth_limit,
         correction) == HANTEK_OK);
 }
 
@@ -84,6 +86,7 @@ static void check_entry(
     unsigned channel,
     hantek_vdiv_t vdiv,
     uint8_t mode,
+    bool bandwidth_limit,
     double expected)
 {
     double actual;
@@ -93,6 +96,7 @@ static void check_entry(
         channel,
         vdiv,
         mode,
+        bandwidth_limit,
         &actual) == HANTEK_OK);
 
     CHECK(actual == expected);
@@ -112,23 +116,27 @@ static void check_tables_equal(
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
 
-                double x;
-                double y;
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                int rx = hantek_zero_correction_get(
-                    a, ch, (hantek_vdiv_t)v,
-                    modes[m], &x);
+                    double x;
+                    double y;
 
-                int ry = hantek_zero_correction_get(
-                    b, ch, (hantek_vdiv_t)v,
-                    modes[m], &y);
+                    int rx = hantek_zero_correction_get(
+                        a, ch, (hantek_vdiv_t)v,
+                        modes[m], bw != 0, &x);
 
-                CHECK(rx == ry);
+                    int ry = hantek_zero_correction_get(
+                        b, ch, (hantek_vdiv_t)v,
+                        modes[m], bw != 0, &y);
 
-                if (rx == HANTEK_OK)
-                    CHECK(x == y);
-                else
-                    CHECK(rx == HANTEK_ERR_INVALID_STATE);
+                    CHECK(rx == ry);
+
+                    if (rx == HANTEK_OK)
+                        CHECK(x == y);
+                    else
+                        CHECK(rx == HANTEK_ERR_INVALID_STATE);
+                }
             }
         }
     }
@@ -144,15 +152,19 @@ static void test_partial_round_trip(void)
 
     set_entry(
         &source, 0, HANTEK_VDIV_2MV,
-        4, -19.957496123456789);
+        4, false, -19.957496123456789);
 
     set_entry(
         &source, 1, HANTEK_VDIV_100MV,
-        2, 0.12345678901234567);
+        2, true, 0.12345678901234567);
 
     set_entry(
         &source, 3, HANTEK_VDIV_10V,
-        1, 0.0);
+        1, false, 0.0);
+
+    set_entry(
+        &source, 0, HANTEK_VDIV_2MV,
+        4, true, 5.125);
 
     CHECK(hantek_zero_csv_save(
         filename,
@@ -197,22 +209,27 @@ static void test_full_round_trip(void)
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
 
-                double correction =
-                    ((double)records - 72.0) / 7.0;
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                set_entry(
-                    &source,
-                    ch,
-                    (hantek_vdiv_t)v,
-                    modes[m],
-                    correction);
+                    double correction =
+                        ((double)records - 144.0) / 7.0;
 
-                records++;
+                    set_entry(
+                        &source,
+                        ch,
+                        (hantek_vdiv_t)v,
+                        modes[m],
+                        bw != 0,
+                        correction);
+
+                    records++;
+                }
             }
         }
     }
 
-    CHECK(records == 144);
+    CHECK(records == 288);
 
     CHECK(hantek_zero_csv_save(
         filename,
@@ -261,7 +278,7 @@ static void test_serial_mismatch(void)
 
     hantek_zero_correction_init(&table);
 
-    write_records("1,4,2mV,-12.5\n");
+    write_records("1,4,2mV,0,-12.5\n");
 
     int64_t timestamp = 0;
 
@@ -310,8 +327,8 @@ static void test_duplicate_record(void)
     hantek_zero_correction_init(&table);
 
     write_records(
-        "1,4,2mV,-12.5\n"
-        "1,4,2mV,-13.5\n");
+        "1,4,2mV,0,-12.5\n"
+        "1,4,2mV,0,-13.5\n");
 
     int64_t timestamp = 0;
 
@@ -322,6 +339,22 @@ static void test_duplicate_record(void)
         &timestamp,
         &table) == HANTEK_ERR_FILE_FORMAT);
 
+    /* Same channel, mode and range, but duplicate BW ON key. */
+    write_records(
+        "1,4,2mV,0,-12.5\n"
+        "1,4,2mV,1,-13.5\n"
+        "1,4,2mV,1,-14.5\n");
+
+    CHECK(hantek_zero_csv_load(
+        filename,
+        TEST_SERIAL,
+        TEST_FINGERPRINT,
+        &timestamp,
+        &table) == HANTEK_ERR_FILE_FORMAT);
+
+    CHECK(timestamp == 0);
+    CHECK(hantek_zero_correction_count(&table) == 0);
+
     puts("PASS: duplicate record");
 }
 
@@ -331,36 +364,45 @@ static void test_invalid_records(void)
     static const char *cases[] = {
 
         /* Invalid channel. */
-        "0,4,2mV,1.0\n",
-        "5,4,2mV,1.0\n",
-        "-1,4,2mV,1.0\n",
+        "0,4,2mV,0,1.0\n",
+        "5,4,2mV,0,1.0\n",
+        "-1,4,2mV,0,1.0\n",
 
         /* Invalid ADC mode. */
-        "1,0,2mV,1.0\n",
-        "1,3,2mV,1.0\n",
-        "1,8,2mV,1.0\n",
+        "1,0,2mV,0,1.0\n",
+        "1,3,2mV,0,1.0\n",
+        "1,8,2mV,0,1.0\n",
 
         /* Invalid voltage range. */
-        "1,4,3mV,1.0\n",
-        "1,4,100V,1.0\n",
+        "1,4,3mV,0,1.0\n",
+        "1,4,100V,0,1.0\n",
+
+        /* Invalid bandwidth setting. */
+        "1,4,2mV,2,1.0\n",
+        "1,4,2mV,-1,1.0\n",
+        "1,4,2mV,on,1.0\n",
+        "1,4,2mV,,1.0\n",
+        "1,4,2mV,01,1.0\n",
+        "1,4,2mV, 1,1.0\n",
 
         /* Invalid correction. */
-        "1,4,2mV,256.0\n",
-        "1,4,2mV,-256.0\n",
-        "1,4,2mV,nan\n",
-        "1,4,2mV,inf\n",
-        "1,4,2mV,-inf\n",
-        "1,4,2mV,abc\n",
-        "1,4,2mV,1e999\n",
+        "1,4,2mV,0,256.0\n",
+        "1,4,2mV,0,-256.0\n",
+        "1,4,2mV,0,nan\n",
+        "1,4,2mV,0,inf\n",
+        "1,4,2mV,0,-inf\n",
+        "1,4,2mV,0,abc\n",
+        "1,4,2mV,0,1e999\n",
 
         /* Integer overflow. */
-        "999999999999999999999,4,2mV,1.0\n",
+        "999999999999999999999,4,2mV,0,1.0\n",
 
         /* Invalid record structure. */
         "1,4,2mV\n",
-        "1,4,2mV,\n",
-        "1,4,2mV,1.0,extra\n",
-        "1,4,2mV,1.0garbage\n"
+        "1,4,2mV,1.0\n",
+        "1,4,2mV,0,\n",
+        "1,4,2mV,0,1.0,extra\n",
+        "1,4,2mV,0,1.0garbage\n"
     };
 
     hantek_zero_correction_t table;
@@ -393,33 +435,33 @@ static void test_invalid_headers(void)
 
         "INVALID_FORMAT,1\n",
 
-        "HANTEK_RUNTIME_ZERO,2\n",
+        "HANTEK_RUNTIME_ZERO,3\n",
 
-        "HANTEK_RUNTIME_ZERO,2\n"
+        "HANTEK_RUNTIME_ZERO,3\n"
         "serial,\n",
 
-        "HANTEK_RUNTIME_ZERO,2\n"
+        "HANTEK_RUNTIME_ZERO,3\n"
         "serial,64C23442\n"
         "timestamp,0\n",
 
-        "HANTEK_RUNTIME_ZERO,2\n"
+        "HANTEK_RUNTIME_ZERO,3\n"
         "serial,64C23442\n"
         "timestamp,-100\n",
 
-        "HANTEK_RUNTIME_ZERO,2\n"
+        "HANTEK_RUNTIME_ZERO,3\n"
         "serial,64C23442\n"
         "timestamp,abc\n",
 
         /* Missing baseline */
 
-        "HANTEK_RUNTIME_ZERO,2\n"
+        "HANTEK_RUNTIME_ZERO,3\n"
         "serial,64C23442\n"
         "timestamp,1797590000\n"
-        "channel,mode,vdiv,correction\n",
+        "channel,mode,vdiv,bandwidth_limit,correction\n",
 
         /* Invalid column names */
 
-        "HANTEK_RUNTIME_ZERO,2\n"
+        "HANTEK_RUNTIME_ZERO,3\n"
         "serial,64C23442\n"
         "timestamp,1797590000\n"
         "baseline,123456789abcdef0\n"
@@ -507,11 +549,11 @@ static void test_transactional_load(void)
 
     set_entry(
         &table, 0, HANTEK_VDIV_2MV,
-        4, 12.5);
+        4, false, 12.5);
 
     set_entry(
         &table, 3, HANTEK_VDIV_10V,
-        1, -3.25);
+        1, true, -3.25);
 
     hantek_zero_correction_t original = table;
 
@@ -523,9 +565,9 @@ static void test_transactional_load(void)
      */
 
     write_records(
-        "1,4,2mV,-100.0\n"
-        "2,4,5mV,50.0\n"
-        "5,4,2mV,1.0\n");
+        "1,4,2mV,0,-100.0\n"
+        "2,4,5mV,1,50.0\n"
+        "5,4,2mV,0,1.0\n");
 
     CHECK(hantek_zero_csv_load(
         filename,
@@ -553,7 +595,7 @@ static void test_transactional_save(void)
 
     set_entry(
         &original, 0, HANTEK_VDIV_2MV,
-        4, -12.5);
+        4, false, -12.5);
 
     CHECK(hantek_zero_csv_save(
         filename,
@@ -599,17 +641,17 @@ static void test_replacement_policy(void)
 
     set_entry(
         &table, 0, HANTEK_VDIV_2MV,
-        4, 10.0);
+        4, false, 10.0);
 
     set_entry(
         &table, 1, HANTEK_VDIV_5MV,
-        2, 20.0);
+        2, false, 20.0);
 
     set_entry(
         &table, 3, HANTEK_VDIV_10V,
-        1, 30.0);
+        1, false, 30.0);
 
-    write_records("1,4,2mV,-15.0\n");
+    write_records("1,4,2mV,0,-15.0\n");
 
     int64_t timestamp = 0;
 
@@ -624,18 +666,18 @@ static void test_replacement_policy(void)
 
     check_entry(
         &table, 0, HANTEK_VDIV_2MV,
-        4, -15.0);
+        4, false, -15.0);
 
     double correction;
 
     CHECK(hantek_zero_correction_get(
         &table, 1, HANTEK_VDIV_5MV,
-        2, &correction) ==
+        2, false, &correction) ==
         HANTEK_ERR_INVALID_STATE);
 
     CHECK(hantek_zero_correction_get(
         &table, 3, HANTEK_VDIV_10V,
-        1, &correction) ==
+        1, false, &correction) ==
         HANTEK_ERR_INVALID_STATE);
 
     puts("PASS: replacement policy");
@@ -733,11 +775,11 @@ static void test_baseline_mismatch(void)
         0,
         HANTEK_VDIV_100MV,
         4,
-        7.5) == HANTEK_OK);
+        false, 7.5) == HANTEK_OK);
 
     int64_t timestamp = TEST_TIMESTAMP;
 
-    write_records("1,4,2mV,-12.5\n");
+    write_records("1,4,2mV,0,-12.5\n");
 
     CHECK(hantek_zero_csv_load(
         filename,
@@ -759,7 +801,7 @@ static void test_baseline_mismatch(void)
         0,
         HANTEK_VDIV_100MV,
         4,
-        &correction) == HANTEK_OK);
+        false, &correction) == HANTEK_OK);
 
     CHECK(correction == 7.5);
 
@@ -804,7 +846,7 @@ static void test_invalid_baselines(void)
         CHECK(file != NULL);
 
         CHECK(fputs(
-            "HANTEK_RUNTIME_ZERO,2\n"
+            "HANTEK_RUNTIME_ZERO,3\n"
             "serial,64C23442\n"
             "timestamp,1797590000\n",
             file) >= 0);
@@ -812,8 +854,8 @@ static void test_invalid_baselines(void)
         CHECK(fputs(cases[i], file) >= 0);
 
         CHECK(fputs(
-            "channel,mode,vdiv,correction\n"
-            "1,4,2mV,-12.5\n",
+            "channel,mode,vdiv,bandwidth_limit,correction\n"
+            "1,4,2mV,0,-12.5\n",
             file) >= 0);
 
         CHECK(fclose(file) == 0);
@@ -889,7 +931,7 @@ static void test_valid_baselines(void)
         CHECK(file != NULL);
 
         CHECK(fputs(
-            "HANTEK_RUNTIME_ZERO,2\n"
+            "HANTEK_RUNTIME_ZERO,3\n"
             "serial,64C23442\n"
             "timestamp,1797590000\n",
             file) >= 0);
@@ -897,8 +939,8 @@ static void test_valid_baselines(void)
         CHECK(fputs(cases[i].line, file) >= 0);
 
         CHECK(fputs(
-            "channel,mode,vdiv,correction\n"
-            "1,4,2mV,-12.5\n",
+            "channel,mode,vdiv,bandwidth_limit,correction\n"
+            "1,4,2mV,0,-12.5\n",
             file) >= 0);
 
         CHECK(fclose(file) == 0);
@@ -924,13 +966,108 @@ static void test_valid_baselines(void)
             0,
             HANTEK_VDIV_2MV,
             4,
-            &correction) == HANTEK_OK);
+            false, &correction) == HANTEK_OK);
 
         CHECK(correction == -12.5);
     }
 
     printf("PASS: valid baselines (%zu cases)\n",
         sizeof(cases) / sizeof(cases[0]));
+}
+
+static void test_legacy_version(void)
+{
+    hantek_zero_correction_t table;
+
+    hantek_zero_correction_init(&table);
+
+    set_entry(&table, 0, HANTEK_VDIV_2MV,
+              4, true, 42.0);
+
+    write_file(
+        "HANTEK_RUNTIME_ZERO,2\n"
+        "serial,64C23442\n"
+        "timestamp,1797590000\n"
+        "baseline,123456789abcdef0\n"
+        "channel,mode,vdiv,correction\n"
+        "1,4,2mV,-12.5\n"
+        "2,2,100mV,3.25\n");
+
+    int64_t timestamp = 0;
+
+    CHECK(hantek_zero_csv_load(
+        filename, TEST_SERIAL, TEST_FINGERPRINT,
+        &timestamp, &table) == HANTEK_OK);
+
+    CHECK(timestamp == TEST_TIMESTAMP);
+    CHECK(hantek_zero_correction_count(&table) == 2);
+
+    check_entry(&table, 0, HANTEK_VDIV_2MV,
+                4, false, -12.5);
+    check_entry(&table, 1, HANTEK_VDIV_100MV,
+                2, false, 3.25);
+
+    double correction;
+    CHECK(hantek_zero_correction_get(
+        &table, 0, HANTEK_VDIV_2MV,
+        4, true, &correction) == HANTEK_ERR_INVALID_STATE);
+
+    /* Save a migrated table in version 3. */
+    CHECK(hantek_zero_csv_save(
+        filename, TEST_SERIAL, timestamp,
+        TEST_FINGERPRINT, &table) == HANTEK_OK);
+
+    FILE *file = fopen(filename, "r");
+    CHECK(file != NULL);
+    char line[256];
+    CHECK(fgets(line, sizeof(line), file) != NULL);
+    CHECK(strcmp(line, "HANTEK_RUNTIME_ZERO,3\n") == 0);
+    CHECK(fclose(file) == 0);
+
+    hantek_zero_correction_t loaded;
+    hantek_zero_correction_init(&loaded);
+
+    CHECK(hantek_zero_csv_load(
+        filename, TEST_SERIAL, TEST_FINGERPRINT,
+        &timestamp, &loaded) == HANTEK_OK);
+
+    check_tables_equal(&table, &loaded);
+
+    puts("PASS: version 2 migration");
+}
+
+static void test_version_column_mismatch(void)
+{
+    const char *cases[] = {
+        "HANTEK_RUNTIME_ZERO,2\n"
+        "serial,64C23442\n"
+        "timestamp,1797590000\n"
+        "baseline,123456789abcdef0\n"
+        "channel,mode,vdiv,bandwidth_limit,correction\n"
+        "1,4,2mV,0,-12.5\n",
+
+        "HANTEK_RUNTIME_ZERO,3\n"
+        "serial,64C23442\n"
+        "timestamp,1797590000\n"
+        "baseline,123456789abcdef0\n"
+        "channel,mode,vdiv,correction\n"
+        "1,4,2mV,-12.5\n"
+    };
+
+    hantek_zero_correction_t table;
+    hantek_zero_correction_init(&table);
+
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        write_file(cases[i]);
+        int64_t timestamp = 0;
+        CHECK(hantek_zero_csv_load(
+            filename, TEST_SERIAL, TEST_FINGERPRINT,
+            &timestamp, &table) == HANTEK_ERR_FILE_FORMAT);
+        CHECK(timestamp == 0);
+        CHECK(hantek_zero_correction_count(&table) == 0);
+    }
+
+    puts("PASS: version/column mismatch");
 }
 
 int main(void)
@@ -959,6 +1096,8 @@ int main(void)
     test_baseline_mismatch();
     test_invalid_baselines();
     test_valid_baselines();
+    test_legacy_version();
+    test_version_column_mismatch();
 
 
 

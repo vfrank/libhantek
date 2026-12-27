@@ -551,8 +551,7 @@ static int apply_runtime_correction(
 
     if (!ch_cfg->enabled ||
         ch_cfg->position != 128 ||
-        ch_cfg->coupling != HANTEK_COUPLING_DC ||
-        ch_cfg->bandwidth_limit)
+        ch_cfg->coupling != HANTEK_COUPLING_DC)
         return HANTEK_OK;
 
     uint8_t mode =
@@ -563,6 +562,7 @@ static int apply_runtime_correction(
         channel,
         ch_cfg->vdiv,
         mode,
+        ch_cfg->bandwidth_limit,
         scaling);
 }
 
@@ -675,7 +675,8 @@ int hantek_zero_clear(
           &device->zero_correction,
           channel,
           device->config.channels[channel].vdiv,
-          mode);
+          mode,
+          device->config.channels[channel].bandwidth_limit);
 
     if (rc == HANTEK_OK &&
           hantek_zero_correction_count(
@@ -705,8 +706,7 @@ int hantek_zero_get(
 
     if (!ch_cfg->enabled ||
         ch_cfg->position != 128 ||
-        ch_cfg->coupling != HANTEK_COUPLING_DC ||
-        ch_cfg->bandwidth_limit)
+        ch_cfg->coupling != HANTEK_COUPLING_DC)
         return HANTEK_ERR_INVALID_STATE;
 
     uint8_t mode =
@@ -717,6 +717,7 @@ int hantek_zero_get(
         channel,
         ch_cfg->vdiv,
         mode,
+        ch_cfg->bandwidth_limit,
         correction);
 }
 
@@ -829,6 +830,7 @@ int hantek_zero_calibrate(
           channel,
           device->config.channels[channel].vdiv,
           mode,
+          false,
           correction);
 
     if (rc == HANTEK_OK)
@@ -870,7 +872,15 @@ int hantek_zero_calibrate_all(
        return HANTEK_ERR_FILE_IO;
     }
 
-    bool preserve_timestamp = false;
+    /*
+     * Determine whether the table contains
+     * corrections that quick-zero will not replace.
+     *
+     * Quick-zero replaces only ADC mode 4,
+     * bandwidth limit OFF entries.
+     */
+
+    unsigned replaced_count = 0;
 
     for (unsigned ch = 0;
           ch < HANTEK_MAX_CHANNELS; ch++) {
@@ -884,20 +894,18 @@ int hantek_zero_calibrate_all(
                    &device->zero_correction,
                    ch,
                    (hantek_vdiv_t)v,
-                   1,
-                   &correction) == HANTEK_OK ||
-
-                hantek_zero_correction_get(
-                   &device->zero_correction,
-                   ch,
-                   (hantek_vdiv_t)v,
-                   2,
+                   HANTEK_QUICK_ZERO_MODE,
+                   false,
                    &correction) == HANTEK_OK) {
 
-             preserve_timestamp = true;
+             replaced_count++;
           }
        }
     }
+
+    bool preserve_timestamp =
+       hantek_zero_correction_count(
+             &device->zero_correction) > replaced_count;
 
     /*
      * Save the original configuration.
@@ -1008,11 +1016,12 @@ int hantek_zero_calibrate_all(
             }
 
             rc = hantek_zero_correction_set(
-                &pending,
-                ch,
-                (hantek_vdiv_t)v,
-                HANTEK_QUICK_ZERO_MODE,
-                result->correction);
+                  &pending,
+                  ch,
+                  (hantek_vdiv_t)v,
+                  HANTEK_QUICK_ZERO_MODE,
+                  false,
+                  result->correction);
 
             if (rc != HANTEK_OK)
                 break;

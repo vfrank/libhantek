@@ -37,19 +37,22 @@ static void test_init(void)
 
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                double correction;
+                    double correction;
 
-                CHECK(hantek_zero_correction_get(
-                    &zero, ch, (hantek_vdiv_t)v,
-                    modes[m], &correction)
-                    == HANTEK_ERR_INVALID_STATE);
+                    CHECK(hantek_zero_correction_get(
+                        &zero, ch, (hantek_vdiv_t)v,
+                        modes[m], bw != 0, &correction)
+                        == HANTEK_ERR_INVALID_STATE);
 
-                CHECK(!zero.entries[ch][v][m].valid);
+                    CHECK(!zero.entries[ch][v][m][bw].valid);
 
-                CHECK_DOUBLE(
-                    zero.entries[ch][v][m].correction,
-                    0.0);
+                    CHECK_DOUBLE(
+                        zero.entries[ch][v][m][bw].correction,
+                        0.0);
+                }
             }
         }
     }
@@ -69,11 +72,11 @@ static void test_set_get(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 4, -26.5)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, -26.5)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 4, &correction)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, &correction)
         == HANTEK_OK);
 
     CHECK_DOUBLE(correction, -26.5);
@@ -87,18 +90,17 @@ static void test_set_get(void)
 static double entry_value(
     unsigned ch,
     unsigned v,
-    unsigned m)
+    unsigned m,
+    unsigned bw)
 {
-    return
-        (double)(
-            ch * HANTEK_VDIV_COUNT *
-                 HANTEK_ADC_MODE_COUNT +
-            v * HANTEK_ADC_MODE_COUNT +
-            m + 1);
+    return 0.5 * (
+        (((ch * HANTEK_VDIV_COUNT + v)
+            * HANTEK_ADC_MODE_COUNT + m)
+            * HANTEK_BW_MODE_COUNT + bw) + 1u);
 }
 
 
-/* Verify independence of all 144 entries. */
+/* Verify independence of all 288 entries. */
 
 static void test_all_entries(void)
 {
@@ -116,14 +118,17 @@ static void test_all_entries(void)
 
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                CHECK(hantek_zero_correction_set(
-                    &zero,
-                    ch,
-                    (hantek_vdiv_t)v,
-                    modes[m],
-                    entry_value(ch, v, m))
-                    == HANTEK_OK);
+                    CHECK(hantek_zero_correction_set(
+                        &zero,
+                        ch,
+                        (hantek_vdiv_t)v,
+                        modes[m], bw != 0,
+                        entry_value(ch, v, m, bw))
+                        == HANTEK_OK);
+                }
             }
         }
     }
@@ -138,23 +143,28 @@ static void test_all_entries(void)
 
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                double correction;
+                    double correction;
 
-                CHECK(hantek_zero_correction_get(
-                    &zero,
-                    ch,
-                    (hantek_vdiv_t)v,
-                    modes[m],
-                    &correction)
-                    == HANTEK_OK);
+                    CHECK(hantek_zero_correction_get(
+                        &zero,
+                        ch,
+                        (hantek_vdiv_t)v,
+                        modes[m], bw != 0,
+                        &correction)
+                        == HANTEK_OK);
 
-                CHECK_DOUBLE(
-                    correction,
-                    entry_value(ch, v, m));
+                    CHECK_DOUBLE(
+                        correction,
+                        entry_value(ch, v, m, bw));
+                }
             }
         }
     }
+
+    CHECK(hantek_zero_correction_count(&zero) == 288);
 
     printf("test_all_entries: PASS\n");
 }
@@ -171,33 +181,33 @@ static void test_clear(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 4, -26.0)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, -26.0)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_5MV, 4, -12.0)
+        &zero, 0, HANTEK_VDIV_5MV, 4, false, -12.0)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 2, -10.0)
+        &zero, 0, HANTEK_VDIV_2MV, 2, false, -10.0)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 1, HANTEK_VDIV_2MV, 4, -5.0)
+        &zero, 1, HANTEK_VDIV_2MV, 4, false, -5.0)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_clear(
-        &zero, 0, HANTEK_VDIV_2MV, 4)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 4, &correction)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, &correction)
         == HANTEK_ERR_INVALID_STATE);
 
     /* Another voltage range. */
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_5MV, 4, &correction)
+        &zero, 0, HANTEK_VDIV_5MV, 4, false, &correction)
         == HANTEK_OK);
 
     CHECK_DOUBLE(correction, -12.0);
@@ -205,7 +215,7 @@ static void test_clear(void)
     /* Another ADC mode. */
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 2, &correction)
+        &zero, 0, HANTEK_VDIV_2MV, 2, false, &correction)
         == HANTEK_OK);
 
     CHECK_DOUBLE(correction, -10.0);
@@ -213,7 +223,7 @@ static void test_clear(void)
     /* Another channel. */
 
     CHECK(hantek_zero_correction_get(
-        &zero, 1, HANTEK_VDIV_2MV, 4, &correction)
+        &zero, 1, HANTEK_VDIV_2MV, 4, false, &correction)
         == HANTEK_OK);
 
     CHECK_DOUBLE(correction, -5.0);
@@ -236,11 +246,11 @@ static void test_apply(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_100MV, 4, -3.2)
+        &zero, 0, HANTEK_VDIV_100MV, 4, false, -3.2)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_apply(
-        &zero, 0, HANTEK_VDIV_100MV, 4, &scaling)
+        &zero, 0, HANTEK_VDIV_100MV, 4, false, &scaling)
         == HANTEK_OK);
 
     CHECK_DOUBLE(scaling.zero_code, 124.8);
@@ -265,13 +275,13 @@ static void test_apply_invalid_entry(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_100MV, 4, -3.2)
+        &zero, 0, HANTEK_VDIV_100MV, 4, false, -3.2)
         == HANTEK_OK);
 
     /* Apply to another voltage range. */
 
     CHECK(hantek_zero_correction_apply(
-        &zero, 0, HANTEK_VDIV_200MV, 4, &scaling)
+        &zero, 0, HANTEK_VDIV_200MV, 4, false, &scaling)
         == HANTEK_OK);
 
     CHECK_DOUBLE(scaling.zero_code, 128.0);
@@ -279,7 +289,7 @@ static void test_apply_invalid_entry(void)
     /* Apply to another ADC mode. */
 
     CHECK(hantek_zero_correction_apply(
-        &zero, 0, HANTEK_VDIV_100MV, 2, &scaling)
+        &zero, 0, HANTEK_VDIV_100MV, 2, false, &scaling)
         == HANTEK_OK);
 
     CHECK_DOUBLE(scaling.zero_code, 128.0);
@@ -301,15 +311,15 @@ static void test_replace(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 4, -26.5)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, -26.5)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 4, -28.1)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, -28.1)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 4, &correction)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, &correction)
         == HANTEK_OK);
 
     CHECK_DOUBLE(correction, -28.1);
@@ -331,25 +341,25 @@ static void test_invalid_parameters(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        NULL, 0, HANTEK_VDIV_2MV, 4, 1.0)
+        NULL, 0, HANTEK_VDIV_2MV, 4, false, 1.0)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_set(
         &zero, HANTEK_MAX_CHANNELS,
-        HANTEK_VDIV_2MV, 4, 1.0)
+        HANTEK_VDIV_2MV, 4, false, 1.0)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_set(
         &zero, 0,
-        (hantek_vdiv_t)HANTEK_VDIV_COUNT, 4, 1.0)
+        (hantek_vdiv_t)HANTEK_VDIV_COUNT, 4, false, 1.0)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, (hantek_vdiv_t)-1, 4, 1.0)
+        &zero, 0, (hantek_vdiv_t)-1, 4, false, 1.0)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 3, 1.0)
+        &zero, 0, HANTEK_VDIV_2MV, 3, false, 1.0)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     const double invalid_values[] = {
@@ -361,29 +371,29 @@ static void test_invalid_parameters(void)
              sizeof(invalid_values[0]); i++) {
 
         CHECK(hantek_zero_correction_set(
-            &zero, 0, HANTEK_VDIV_2MV, 4,
+            &zero, 0, HANTEK_VDIV_2MV, 4, false,
             invalid_values[i])
             == HANTEK_ERR_INVALID_PARAMETER);
     }
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 4, NULL)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, NULL)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 0, &correction)
+        &zero, 0, HANTEK_VDIV_2MV, 0, false, &correction)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_clear(
-        &zero, 0, HANTEK_VDIV_2MV, 3)
+        &zero, 0, HANTEK_VDIV_2MV, 3, false)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_apply(
-        &zero, 0, HANTEK_VDIV_2MV, 4, NULL)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, NULL)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_apply(
-        &zero, 0, HANTEK_VDIV_2MV, 8, &scaling)
+        &zero, 0, HANTEK_VDIV_2MV, 8, false, &scaling)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     printf("test_invalid_parameters: PASS\n");
@@ -401,15 +411,15 @@ static void test_failed_replacement(void)
     hantek_zero_correction_init(&zero);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 4, -26.5)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, -26.5)
         == HANTEK_OK);
 
     CHECK(hantek_zero_correction_set(
-        &zero, 0, HANTEK_VDIV_2MV, 4, NAN)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, NAN)
         == HANTEK_ERR_INVALID_PARAMETER);
 
     CHECK(hantek_zero_correction_get(
-        &zero, 0, HANTEK_VDIV_2MV, 4, &correction)
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, &correction)
         == HANTEK_OK);
 
     CHECK_DOUBLE(correction, -26.5);
@@ -434,11 +444,14 @@ static void test_reset(void)
 
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                CHECK(hantek_zero_correction_set(
-                    &zero, ch, (hantek_vdiv_t)v,
-                    modes[m], 10.0)
-                    == HANTEK_OK);
+                    CHECK(hantek_zero_correction_set(
+                        &zero, ch, (hantek_vdiv_t)v,
+                        modes[m], bw != 0, 10.0)
+                        == HANTEK_OK);
+                }
             }
         }
     }
@@ -453,16 +466,21 @@ static void test_reset(void)
 
             for (unsigned m = 0;
                  m < HANTEK_ADC_MODE_COUNT; m++) {
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                double correction;
+                    double correction;
 
-                CHECK(hantek_zero_correction_get(
-                    &zero, ch, (hantek_vdiv_t)v,
-                    modes[m], &correction)
-                    == HANTEK_ERR_INVALID_STATE);
+                    CHECK(hantek_zero_correction_get(
+                        &zero, ch, (hantek_vdiv_t)v,
+                        modes[m], bw != 0, &correction)
+                        == HANTEK_ERR_INVALID_STATE);
+                }
             }
         }
     }
+
+    CHECK(hantek_zero_correction_count(&zero) == 0);
 
     printf("test_reset: PASS\n");
 }
@@ -481,28 +499,28 @@ static void test_count(void)
 
     CHECK(hantek_zero_correction_set(
         &table, 0, HANTEK_VDIV_2MV,
-        4, 10.0) == HANTEK_OK);
+        4, false, 10.0) == HANTEK_OK);
 
     CHECK(hantek_zero_correction_count(
         &table) == 1);
 
     CHECK(hantek_zero_correction_set(
         &table, 0, HANTEK_VDIV_2MV,
-        4, 20.0) == HANTEK_OK);
+        4, false, 20.0) == HANTEK_OK);
 
     CHECK(hantek_zero_correction_count(
         &table) == 1);
 
     CHECK(hantek_zero_correction_set(
         &table, 1, HANTEK_VDIV_10V,
-        2, -5.0) == HANTEK_OK);
+        2, false, -5.0) == HANTEK_OK);
 
     CHECK(hantek_zero_correction_count(
         &table) == 2);
 
     CHECK(hantek_zero_correction_clear(
         &table, 0, HANTEK_VDIV_2MV,
-        4) == HANTEK_OK);
+        4, false) == HANTEK_OK);
 
     CHECK(hantek_zero_correction_count(
         &table) == 1);
@@ -513,6 +531,57 @@ static void test_count(void)
         &table) == 0);
 
     puts("PASS: correction count");
+}
+
+static void test_bandwidth(void)
+{
+    hantek_zero_correction_t zero;
+    double correction;
+    hantek_scaling_t scaling = {128.0, 0.004};
+
+    hantek_zero_correction_init(&zero);
+    CHECK(hantek_zero_correction_set(
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, -10.0)
+        == HANTEK_OK);
+    CHECK(hantek_zero_correction_get(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true, &correction)
+        == HANTEK_ERR_INVALID_STATE);
+    CHECK(hantek_zero_correction_apply(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true, &scaling)
+        == HANTEK_OK);
+    CHECK_DOUBLE(scaling.zero_code, 128.0);
+
+    CHECK(hantek_zero_correction_set(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true, -20.0)
+        == HANTEK_OK);
+    CHECK(hantek_zero_correction_count(&zero) == 2);
+    CHECK(hantek_zero_correction_set(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true, -21.0)
+        == HANTEK_OK);
+    CHECK(hantek_zero_correction_count(&zero) == 2);
+    CHECK(hantek_zero_correction_apply(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true, &scaling)
+        == HANTEK_OK);
+    CHECK_DOUBLE(scaling.zero_code, 107.0);
+    CHECK_DOUBLE(scaling.volts_per_count, 0.004);
+    scaling.zero_code = 128.0;
+    CHECK(hantek_zero_correction_apply(
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, &scaling)
+        == HANTEK_OK);
+    CHECK_DOUBLE(scaling.zero_code, 118.0);
+    CHECK_DOUBLE(scaling.volts_per_count, 0.004);
+    CHECK(hantek_zero_correction_clear(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true)
+        == HANTEK_OK);
+    CHECK(hantek_zero_correction_count(&zero) == 1);
+    CHECK(hantek_zero_correction_get(
+        &zero, 0, HANTEK_VDIV_2MV, 4, true, &correction)
+        == HANTEK_ERR_INVALID_STATE);
+    CHECK(hantek_zero_correction_get(
+        &zero, 0, HANTEK_VDIV_2MV, 4, false, &correction)
+        == HANTEK_OK);
+    CHECK_DOUBLE(correction, -10.0);
+    puts("test_bandwidth: PASS");
 }
 
 int main(void)
@@ -528,6 +597,7 @@ int main(void)
     test_failed_replacement();
     test_reset();
     test_count();
+    test_bandwidth();
 
     printf("\nAll zero correction tests passed\n");
 

@@ -19,9 +19,13 @@
 #define CSV_PATH_SIZE 4096
 
 #define CSV_MAGIC "HANTEK_RUNTIME_ZERO,"
-#define CSV_VERSION "2"
+#define CSV_VERSION "3"
+#define CSV_LEGACY_VERSION "2"
 
 #define CSV_COLUMNS \
+    "channel,mode,vdiv,bandwidth_limit,correction"
+
+#define CSV_LEGACY_COLUMNS \
     "channel,mode,vdiv,correction"
 
 
@@ -287,18 +291,19 @@ static int parse_vdiv(
 
 
 /*
- * Split a correction record into four fields.
+ * Split a correction record into the expected number of fields.
  *
  * The input line is modified.
  */
 
 static int split_record(
     char *line,
-    char *fields[4])
+    char **fields,
+    unsigned count)
 {
     fields[0] = line;
 
-    for (unsigned i = 1; i < 4; i++) {
+    for (unsigned i = 1; i < count; i++) {
 
         char *separator =
             strchr(fields[i - 1], ',');
@@ -311,10 +316,10 @@ static int split_record(
         fields[i] = separator + 1;
     }
 
-    if (strchr(fields[3], ','))
+    if (strchr(fields[count - 1], ','))
         return HANTEK_ERR_FILE_FORMAT;
 
-    for (unsigned i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < count; i++) {
 
         if (fields[i][0] == '\0')
             return HANTEK_ERR_FILE_FORMAT;
@@ -330,11 +335,13 @@ static int split_record(
 
 static int parse_record(
     char *line,
+    bool legacy,
     hantek_zero_correction_t *zero)
 {
-    char *fields[4];
+    char *fields[5];
+    unsigned count = legacy ? 4 : 5;
 
-    int rc = split_record(line, fields);
+    int rc = split_record(line, fields, count);
 
     if (rc != HANTEK_OK)
         return rc;
@@ -361,7 +368,23 @@ static int parse_record(
     if (rc != HANTEK_OK)
         return rc;
 
-    rc = parse_double(fields[3], &correction);
+    /*
+     * Version 2 was calibrated with bandwidth limiting off.
+     * Never copy its coefficients into the BW ON entries.
+     */
+    bool bandwidth_limit = false;
+
+    if (!legacy) {
+
+        if (strcmp(fields[3], "0") == 0)
+            bandwidth_limit = false;
+        else if (strcmp(fields[3], "1") == 0)
+            bandwidth_limit = true;
+        else
+            return HANTEK_ERR_FILE_FORMAT;
+    }
+
+    rc = parse_double(fields[count - 1], &correction);
 
     if (rc != HANTEK_OK)
         return rc;
@@ -390,6 +413,7 @@ static int parse_record(
         ch,
         vdiv,
         (uint8_t)mode,
+        bandwidth_limit,
         &existing);
 
     if (rc == HANTEK_OK)
@@ -403,6 +427,7 @@ static int parse_record(
         ch,
         vdiv,
         (uint8_t)mode,
+        bandwidth_limit,
         correction);
 }
 
@@ -460,7 +485,7 @@ int hantek_zero_csv_save(
     int rc = HANTEK_OK;
 
     /*
-     * Write version 2 header.
+     * Write version 3 header.
      */
 
     if (fprintf(file,
@@ -495,47 +520,53 @@ int hantek_zero_csv_save(
             for (unsigned ch = 0;
                  ch < HANTEK_MAX_CHANNELS; ch++) {
 
-                double correction;
+                for (unsigned bw = 0;
+                     bw < HANTEK_BW_MODE_COUNT; bw++) {
 
-                int result =
-                    hantek_zero_correction_get(
-                        zero,
-                        ch,
-                        (hantek_vdiv_t)v,
-                        mode,
-                        &correction);
+                    double correction;
 
-                if (result ==
-                    HANTEK_ERR_INVALID_STATE)
+                    int result =
+                        hantek_zero_correction_get(
+                            zero,
+                            ch,
+                            (hantek_vdiv_t)v,
+                            mode,
+                            bw != 0,
+                            &correction);
 
-                    continue;
+                    if (result ==
+                        HANTEK_ERR_INVALID_STATE)
 
-                if (result != HANTEK_OK) {
+                        continue;
 
-                    rc = result;
+                    if (result != HANTEK_OK) {
 
-                    goto cleanup;
-                }
+                        rc = result;
 
-                if (!isfinite(correction) ||
-                    fabs(correction) > 255.0) {
+                        goto cleanup;
+                    }
 
-                    rc = HANTEK_ERR_BAD_CALIBRATION;
+                    if (!isfinite(correction) ||
+                        fabs(correction) > 255.0) {
 
-                    goto cleanup;
-                }
+                        rc = HANTEK_ERR_BAD_CALIBRATION;
 
-                if (fprintf(file,
-                    "%u,%u,%s,%.17g\n",
+                        goto cleanup;
+                    }
 
-                    ch + 1,
-                    (unsigned)mode,
-                    vdiv_names[v],
-                    correction) < 0) {
+                    if (fprintf(file,
+                        "%u,%u,%s,%u,%.17g\n",
 
-                    rc = HANTEK_ERR_FILE_IO;
+                        ch + 1,
+                        (unsigned)mode,
+                        vdiv_names[v],
+                        bw,
+                        correction) < 0) {
 
-                    goto cleanup;
+                        rc = HANTEK_ERR_FILE_IO;
+
+                        goto cleanup;
+                    }
                 }
             }
         }
@@ -660,9 +691,10 @@ int hantek_zero_csv_load(
      * Verify format version.
      */
 
-    if (strcmp(
-        line + sizeof(CSV_MAGIC) - 1,
-        CSV_VERSION) != 0) {
+    const char *version = line + sizeof(CSV_MAGIC) - 1;
+    bool legacy = strcmp(version, CSV_LEGACY_VERSION) == 0;
+
+    if (!legacy && strcmp(version, CSV_VERSION) != 0) {
 
         rc = HANTEK_ERR_UNSUPPORTED_VERSION;
 
@@ -781,7 +813,7 @@ int hantek_zero_csv_load(
     if (rc != HANTEK_OK)
         goto cleanup;
 
-    if (strcmp(line, CSV_COLUMNS) != 0) {
+    if (strcmp(line, legacy ? CSV_LEGACY_COLUMNS : CSV_COLUMNS) != 0) {
 
         rc = HANTEK_ERR_FILE_FORMAT;
 
@@ -807,6 +839,7 @@ int hantek_zero_csv_load(
 
         rc = parse_record(
             line,
+            legacy,
             &pending);
 
         if (rc != HANTEK_OK)

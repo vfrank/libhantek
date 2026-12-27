@@ -24,7 +24,6 @@ add_library(hantek STATIC
     src/scaling.c
     src/statistics.c
     src/vertical_calibration.c
-    src/vertical_calibration.c
     src/calibration_csv.c
     src/zero_measurement.c
     src/zero_correction.c
@@ -432,5 +431,16 @@ target_link_libraries(test_error PRIVATE hantek)
 target_compile_options(test_error PRIVATE -Wall -Wextra -Wpedantic)
 add_test( NAME error COMMAND test_error)
 
-
+add_executable(characterize_zero
+    examples/characterize_zero.c
+)
+target_include_directories(characterize_zero
+    PRIVATE src
+)
+target_link_libraries(characterize_zero
+    PRIVATE hantek m
+)
+target_compile_options(characterize_zero
+    PRIVATE -Wall -Wextra -Wpedantic
+)
 
