@@ -13,6 +13,7 @@
 
 #define HANTEK_VDIV_COUNT 12
 #define HANTEK_ADC_MODE_COUNT 3
+#define HANTEK_BW_MODE_COUNT 2
 
 #define HANTEK_MAX_FRAME_BYTES \
     (HANTEK_BUFFER_LEN * HANTEK_MAX_CHANNELS)
@@ -202,7 +203,7 @@ typedef struct {
         [HANTEK_MAX_CHANNELS]
         [HANTEK_VDIV_COUNT]
         [HANTEK_ADC_MODE_COUNT]
-        [2];
+        [HANTEK_BW_MODE_COUNT];
 
     uint64_t processed_samples;
 
@@ -216,6 +217,26 @@ typedef struct {
     bool restore_attempted;
     bool committed;
 } hantek_zero_full_report_t;
+
+
+/* Coverage of the currently loaded runtime zero correction table. */
+typedef struct {
+    unsigned valid_coefficients;
+    unsigned total_coefficients;
+
+    /* Mode index: 0 = 1, 1 = 2, 2 = 4.
+     * BW index: 0 = OFF, 1 = ON.
+     * Each cell counts up to HANTEK_MAX_CHANNELS * HANTEK_VDIV_COUNT.
+     */
+    unsigned valid_by_mode_bw
+        [HANTEK_ADC_MODE_COUNT]
+        [HANTEK_BW_MODE_COUNT];
+
+    /* Stored table timestamp (Unix seconds); 0 if empty or unknown.
+     * Partial updates may preserve an older timestamp.
+     */
+    int64_t timestamp;
+} hantek_zero_status_t;
 
 
 #endif /* HANTEK_TYPES_H */

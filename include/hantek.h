@@ -138,6 +138,14 @@ int hantek_zero_get_timestamp(
     const hantek_device_t *device,
     int64_t *timestamp);
 
+/* Read-only query in OPEN or CONFIGURED state, including empty tables.
+ * No transport I/O. On error, *status is unchanged.
+ * Serialize with other operations on the same device.
+ */
+int hantek_zero_get_status(
+    const hantek_device_t *device,
+    hantek_zero_status_t *status);
+
 bool hantek_recovery_required(
     const hantek_device_t *device);
 

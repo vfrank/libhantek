@@ -1542,6 +1542,54 @@ int hantek_zero_get_timestamp(
     return HANTEK_OK;
 }
 
+int hantek_zero_get_status(
+    const hantek_device_t *device,
+    hantek_zero_status_t *status)
+{
+    if (!device || !status)
+        return HANTEK_ERR_INVALID_PARAMETER;
+
+    if (device->state != HANTEK_DEVICE_OPEN &&
+        device->state != HANTEK_DEVICE_CONFIGURED)
+        return HANTEK_ERR_INVALID_STATE;
+
+    hantek_zero_status_t result = {0};
+
+    result.total_coefficients =
+        HANTEK_MAX_CHANNELS * HANTEK_VDIV_COUNT *
+        HANTEK_ADC_MODE_COUNT * HANTEK_BW_MODE_COUNT;
+
+    for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++)
+        for (unsigned bw = 0; bw < HANTEK_BW_MODE_COUNT; bw++)
+            for (unsigned ch = 0; ch < HANTEK_MAX_CHANNELS; ch++)
+                for (unsigned v = 0; v < HANTEK_VDIV_COUNT; v++) {
+
+                    double correction;
+                    int rc = hantek_zero_correction_get(
+                        &device->zero_correction,
+                        ch, (hantek_vdiv_t)v,
+                        full_zero_modes[m], bw != 0, &correction);
+
+                    if (rc == HANTEK_ERR_INVALID_STATE)
+                        continue;
+
+                    if (rc != HANTEK_OK)
+                        return rc;
+
+                    result.valid_coefficients++;
+                    result.valid_by_mode_bw[m][bw]++;
+                }
+
+    if (result.valid_coefficients != 0 &&
+        device->zero_timestamp > 0)
+        result.timestamp = device->zero_timestamp;
+
+    *status = result;
+
+    return HANTEK_OK;
+}
+
+
 bool hantek_recovery_required(
     const hantek_device_t *device)
 {

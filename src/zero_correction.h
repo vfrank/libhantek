@@ -7,8 +7,6 @@
 #include "hantek_types.h"
 #include "vertical_calibration.h"
 
-#define HANTEK_BW_MODE_COUNT 2
-
 typedef struct {
     double correction;
     bool valid;

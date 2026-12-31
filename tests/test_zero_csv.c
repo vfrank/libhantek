@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include <locale.h>
 #include <unistd.h>
 
 #include "zero_csv.h"
@@ -1070,6 +1071,154 @@ static void test_version_column_mismatch(void)
     puts("PASS: version/column mismatch");
 }
 
+
+/*
+ * Run under a comma-decimal locale. Check the active locale after
+ * successful and failing operations, as well as exact CSV bytes.
+ */
+static void check_locale_round_trip(void)
+{
+    locale_t original = uselocale((locale_t)0);
+
+    CHECK(original != (locale_t)0);
+    CHECK(strcmp(localeconv()->decimal_point, ",") == 0);
+
+    hantek_zero_correction_t source, loaded;
+    hantek_zero_correction_init(&source);
+    hantek_zero_correction_init(&loaded);
+
+    set_entry(&source, 0, HANTEK_VDIV_2MV, 4, false, -12.5);
+    set_entry(&source, 1, HANTEK_VDIV_5MV, 2, true, 3.125);
+
+    /* A known C-format file must load under the caller's locale. */
+    write_records("1,4,2mV,0,-12.5\n2,2,5mV,1,3.125\n");
+
+    int64_t timestamp = 0;
+    CHECK(hantek_zero_csv_load(
+        filename, TEST_SERIAL, TEST_FINGERPRINT,
+        &timestamp, &loaded) == HANTEK_OK);
+    CHECK(timestamp == TEST_TIMESTAMP);
+    check_tables_equal(&source, &loaded);
+    CHECK(uselocale((locale_t)0) == original);
+    CHECK(strcmp(localeconv()->decimal_point, ",") == 0);
+
+    /* Loading and saving must not modify the calling thread's locale. */
+    CHECK(hantek_zero_csv_save(
+        filename, TEST_SERIAL, TEST_TIMESTAMP,
+        TEST_FINGERPRINT, &source) == HANTEK_OK);
+    CHECK(uselocale((locale_t)0) == original);
+    CHECK(strcmp(localeconv()->decimal_point, ",") == 0);
+
+    FILE *file = fopen(filename, "r");
+    CHECK(file != NULL);
+    char line[256];
+
+    for (unsigned i = 0; i < 5; i++)
+        CHECK(fgets(line, sizeof(line), file) != NULL);
+
+    /* The serializer orders records by ADC mode, then V/div and CH. */
+    CHECK(fgets(line, sizeof(line), file) != NULL);
+    CHECK(strcmp(line, "2,2,5mV,1,3.125\n") == 0);
+    CHECK(fgets(line, sizeof(line), file) != NULL);
+    CHECK(strcmp(line, "1,4,2mV,0,-12.5\n") == 0);
+    CHECK(fgets(line, sizeof(line), file) == NULL);
+    CHECK(feof(file));
+    CHECK(fclose(file) == 0);
+
+    hantek_zero_correction_init(&loaded);
+    CHECK(hantek_zero_csv_load(
+        filename, TEST_SERIAL, TEST_FINGERPRINT,
+        &timestamp, &loaded) == HANTEK_OK);
+    check_tables_equal(&source, &loaded);
+    CHECK(uselocale((locale_t)0) == original);
+    CHECK(strcmp(localeconv()->decimal_point, ",") == 0);
+
+    /* Comma decimals are not valid calibration records. */
+    write_records("1,4,2mV,0,-12,5\n");
+    CHECK(hantek_zero_csv_load(
+        filename, TEST_SERIAL, TEST_FINGERPRINT,
+        &timestamp, &loaded) == HANTEK_ERR_FILE_FORMAT);
+    CHECK(timestamp == TEST_TIMESTAMP);
+    check_tables_equal(&source, &loaded);
+    CHECK(uselocale((locale_t)0) == original);
+    CHECK(strcmp(localeconv()->decimal_point, ",") == 0);
+
+    CHECK(hantek_zero_csv_save(
+        NULL, TEST_SERIAL, TEST_TIMESTAMP,
+        TEST_FINGERPRINT, &source) == HANTEK_ERR_INVALID_PARAMETER);
+    CHECK(uselocale((locale_t)0) == original);
+    CHECK(strcmp(localeconv()->decimal_point, ",") == 0);
+}
+
+
+static void test_numeric_locale(void)
+{
+    static const char *const candidates[] = {
+        "de_DE.UTF-8", "ru_RU.UTF-8", "fr_FR.UTF-8",
+        "de_DE.utf8", "ru_RU.utf8", "fr_FR.utf8",
+        "de_DE", "ru_RU", "fr_FR"
+    };
+
+    /* Tests are single-threaded; only the test changes global locale. */
+    const char *current = setlocale(LC_NUMERIC, NULL);
+    CHECK(current != NULL);
+    char *saved = strdup(current);
+    CHECK(saved != NULL);
+    CHECK(uselocale((locale_t)0) == LC_GLOBAL_LOCALE);
+
+    const char *selected = NULL;
+    for (unsigned i = 0;
+         i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+
+        if (setlocale(LC_NUMERIC, candidates[i]) &&
+            strcmp(localeconv()->decimal_point, ",") == 0) {
+
+            selected = candidates[i];
+            break;
+        }
+    }
+
+    if (selected) {
+
+        const char *active = setlocale(LC_NUMERIC, NULL);
+        CHECK(active != NULL);
+        char *expected = strdup(active);
+        CHECK(expected != NULL);
+
+        check_locale_round_trip();
+        CHECK(strcmp(setlocale(LC_NUMERIC, NULL), expected) == 0);
+        free(expected);
+        puts("PASS: CSV under global comma-decimal locale");
+
+    } else {
+
+        puts("SKIP: no comma-decimal locale installed");
+    }
+
+    CHECK(setlocale(LC_NUMERIC, saved) != NULL);
+
+    if (selected) {
+
+        locale_t local = newlocale(
+            LC_NUMERIC_MASK, selected, (locale_t)0);
+        CHECK(local != (locale_t)0);
+
+        locale_t previous = uselocale(local);
+        CHECK(previous == LC_GLOBAL_LOCALE);
+
+        check_locale_round_trip();
+        CHECK(strcmp(setlocale(LC_NUMERIC, NULL), saved) == 0);
+
+        CHECK(uselocale(previous) == local);
+        freelocale(local);
+
+        puts("PASS: CSV under explicit thread-local comma-decimal locale");
+    }
+
+    free(saved);
+}
+
+
 int main(void)
 {
     int fd = mkstemp(filename);
@@ -1098,6 +1247,7 @@ int main(void)
     test_valid_baselines();
     test_legacy_version();
     test_version_column_mismatch();
+    test_numeric_locale();
 
 
 

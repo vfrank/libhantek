@@ -1234,6 +1234,65 @@ static void test_mock_generated_capture(void)
     puts("test_mock_generated_capture: PASS");
 }
 
+static void check_zero_status(
+    const hantek_device_t *device,
+    unsigned expected_count,
+    const unsigned expected[HANTEK_ADC_MODE_COUNT][HANTEK_BW_MODE_COUNT])
+{
+    hantek_zero_status_t status;
+
+    CHECK(hantek_zero_get_status(device, &status) == HANTEK_OK);
+    CHECK(status.total_coefficients == 288);
+    CHECK(status.valid_coefficients == expected_count);
+
+    for (unsigned m = 0; m < HANTEK_ADC_MODE_COUNT; m++)
+        for (unsigned bw = 0; bw < HANTEK_BW_MODE_COUNT; bw++)
+            CHECK(status.valid_by_mode_bw[m][bw] == expected[m][bw]);
+
+    if (expected_count == 0) {
+        CHECK(status.timestamp == 0);
+    } else {
+        int64_t timestamp;
+        CHECK(hantek_zero_get_timestamp(device, &timestamp) == HANTEK_OK);
+        CHECK(status.timestamp == timestamp);
+    }
+}
+
+
+static void test_zero_status(void)
+{
+    static device_fixture_t fixture;
+    static const unsigned empty[HANTEK_ADC_MODE_COUNT][HANTEK_BW_MODE_COUNT] = {0};
+    hantek_device_t *device = open_mock_device(&fixture);
+    hantek_zero_status_t status;
+    unsigned char original[sizeof(status)];
+
+    transport_mock_reset_trace(&fixture.mock);
+    check_zero_status(device, 0, empty);
+    CHECK(fixture.mock.call_count == 0);
+
+    memset(&status, 0xA5, sizeof(status));
+    memcpy(original, &status, sizeof(status));
+
+    CHECK(hantek_zero_get_status(NULL, &status) ==
+          HANTEK_ERR_INVALID_PARAMETER);
+    CHECK(hantek_zero_get_status(device, NULL) ==
+          HANTEK_ERR_INVALID_PARAMETER);
+    CHECK(memcmp(original, &status, sizeof(status)) == 0);
+    CHECK(fixture.mock.call_count == 0);
+
+    hantek_close(device);
+
+    CHECK(hantek_zero_get_status(device, &status) ==
+          HANTEK_ERR_INVALID_STATE);
+    CHECK(memcmp(original, &status, sizeof(status)) == 0);
+
+    hantek_destroy(device);
+
+    puts("test_zero_status: PASS");
+}
+
+
 static void test_mock_quick_zero_success(void)
 {
     static device_fixture_t fixture;
@@ -1363,6 +1422,13 @@ static void test_mock_quick_zero_success(void)
 
     printf("Calibration transport calls: %zu\n",
            fixture.mock.call_count);
+
+    static const unsigned expected[HANTEK_ADC_MODE_COUNT][HANTEK_BW_MODE_COUNT] =
+        {{0, 0}, {0, 0}, {48, 0}};
+
+    transport_mock_reset_trace(&fixture.mock);
+    check_zero_status(device, 48, expected);
+    CHECK(fixture.mock.call_count == 0);
 
     hantek_destroy(device);
 
@@ -2185,6 +2251,8 @@ static void test_mock_full_zero_success(void)
     static uint8_t buffer[HANTEK_MAX_FRAME_BYTES];
     static hantek_zero_full_report_t report;
     full_test_table_t reference, expected;
+    static const unsigned full_coverage[HANTEK_ADC_MODE_COUNT][HANTEK_BW_MODE_COUNT] =
+        {{48, 48}, {48, 48}, {48, 48}};
 
     hantek_device_t *device = open_configured_device(&fixture);
     enable_full_trace(&fixture);
@@ -2257,6 +2325,7 @@ static void test_mock_full_zero_success(void)
 
     transport_mock_reset_trace(&fixture.mock);
     full_test_check_table(device, expected);
+    check_zero_status(device, 288, full_coverage);
 
     int64_t timestamp;
 
@@ -2286,6 +2355,7 @@ static void test_mock_full_zero_success(void)
     CHECK(loaded_timestamp == timestamp);
 
     full_test_check_table(device, expected);
+    check_zero_status(device, 288, full_coverage);
 
     /*
      * Quick calibration replaces exactly mode 4 / BW OFF.
@@ -2307,6 +2377,7 @@ static void test_mock_full_zero_success(void)
 
     transport_mock_reset_trace(&fixture.mock);
     full_test_check_table(device, expected);
+    check_zero_status(device, 288, full_coverage);
     CHECK(hantek_zero_get_timestamp(
         device, &loaded_timestamp) == HANTEK_OK);
     CHECK(loaded_timestamp == timestamp);
@@ -2530,6 +2601,7 @@ int main(void)
     test_mock_transport_timeout();
     test_mock_generated_capture();
 
+    test_zero_status();
     test_mock_quick_zero_success();
     test_mock_quick_zero_rollback();
     test_mock_quick_zero_timeout();

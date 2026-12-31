@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <math.h>
 #include <ctype.h>
+#include <locale.h>
 #include <unistd.h>
 
 #include "zero_csv.h"
@@ -431,7 +432,7 @@ static int parse_record(
         correction);
 }
 
-int hantek_zero_csv_save(
+static int zero_csv_save_impl(
     const char *filename,
     const char *serial,
     int64_t timestamp,
@@ -626,7 +627,7 @@ cleanup:
     return rc;
 }
 
-int hantek_zero_csv_load(
+static int zero_csv_load_impl(
     const char *filename,
     const char *expected_serial,
     uint64_t expected_fingerprint,
@@ -879,6 +880,97 @@ cleanup:
 
         *timestamp = stored_timestamp;
     }
+
+    return rc;
+}
+
+/*
+ * CSV uses the C numeric format irrespective of the application's locale.
+ *
+ * A temporary thread-local C locale covers both strtod() and fprintf().
+ * No process-wide setlocale() call is made. The caller's previous locale
+ * is restored on every return, including error paths.
+ */
+static int enter_csv_locale(
+    locale_t *csv_locale,
+    locale_t *previous_locale)
+{
+    *csv_locale = newlocale(
+        LC_NUMERIC_MASK, "C", (locale_t)0);
+
+    if (!*csv_locale)
+        return HANTEK_ERR_FILE_IO;
+
+    *previous_locale = uselocale(*csv_locale);
+
+    if (!*previous_locale) {
+
+        freelocale(*csv_locale);
+
+        return HANTEK_ERR_FILE_IO;
+    }
+
+    return HANTEK_OK;
+}
+
+
+static void leave_csv_locale(
+    locale_t csv_locale,
+    locale_t previous_locale)
+{
+    /*
+     * previous_locale was returned by uselocale() and remains owned
+     * by the caller. It may also be LC_GLOBAL_LOCALE.
+     */
+    uselocale(previous_locale);
+    freelocale(csv_locale);
+}
+
+
+int hantek_zero_csv_save(
+    const char *filename,
+    const char *serial,
+    int64_t timestamp,
+    uint64_t fingerprint,
+    const hantek_zero_correction_t *zero)
+{
+    locale_t csv_locale, previous_locale;
+
+    int rc = enter_csv_locale(
+        &csv_locale, &previous_locale);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    rc = zero_csv_save_impl(
+        filename, serial, timestamp, fingerprint, zero);
+
+    leave_csv_locale(csv_locale, previous_locale);
+
+    return rc;
+}
+
+
+int hantek_zero_csv_load(
+    const char *filename,
+    const char *expected_serial,
+    uint64_t expected_fingerprint,
+    int64_t *timestamp,
+    hantek_zero_correction_t *zero)
+{
+    locale_t csv_locale, previous_locale;
+
+    int rc = enter_csv_locale(
+        &csv_locale, &previous_locale);
+
+    if (rc != HANTEK_OK)
+        return rc;
+
+    rc = zero_csv_load_impl(
+        filename, expected_serial, expected_fingerprint,
+        timestamp, zero);
+
+    leave_csv_locale(csv_locale, previous_locale);
 
     return rc;
 }
