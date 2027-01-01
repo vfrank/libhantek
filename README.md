@@ -5,7 +5,7 @@ A C11 library for controlling Hantek 6000-series USB oscilloscopes on Linux, usi
 
 The initial release targets the Hantek 6254BE and provides synchronous waveform acquisition, hardware configuration and device-specific vertical offset calibration without requiring Windows or a virtual machine.
 
-**Development status:** preparing v0.1.0. The verified instrument is the Hantek 6254BE. The companion desktop application is `scope-gui`.
+**Development status:** v0.1.0 (initial development release). The verified instrument is the Hantek 6254BE. The companion desktop application is `scope-gui`.
 
 ## Features
 
