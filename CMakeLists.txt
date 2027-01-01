@@ -6,10 +6,13 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
 find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(
-    LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0
+    LIBHANTEK_LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0
 )
 
 add_library(hantek STATIC
@@ -31,13 +34,18 @@ add_library(hantek STATIC
     src/calibration_fingerprint.c
 )
 
+# Use the same target name in this project and in external consumers.
+add_library(libhantek::hantek ALIAS hantek)
+
 target_include_directories(hantek
-    PUBLIC include
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/libhantek>
     PRIVATE src
 )
 
 target_link_libraries(hantek
-    PRIVATE PkgConfig::LIBUSB
+    PRIVATE PkgConfig::LIBHANTEK_LIBUSB
     m
 )
 
@@ -45,6 +53,54 @@ target_compile_options(hantek PRIVATE
     -Wall
     -Wextra
     -Wpedantic
+)
+
+# Install only the public library API; examples and tests are not installed.
+set(LIBHANTEK_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/libhantek")
+
+install(TARGETS hantek
+    EXPORT libhantekTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+)
+
+install(FILES
+    include/hantek.h
+    include/hantek_types.h
+    include/hantek_error.h
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/libhantek"
+)
+
+configure_package_config_file(
+    cmake/libhantekConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/libhantekConfig.cmake"
+    INSTALL_DESTINATION "${LIBHANTEK_CMAKE_INSTALL_DIR}"
+)
+
+# While the library is at version 0.x, don't imply compatibility
+# across minor versions.
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/libhantekConfigVersion.cmake"
+    VERSION "${PROJECT_VERSION}"
+    COMPATIBILITY SameMinorVersion
+)
+
+install(EXPORT libhantekTargets
+    FILE libhantekTargets.cmake
+    NAMESPACE libhantek::
+    DESTINATION "${LIBHANTEK_CMAKE_INSTALL_DIR}"
+)
+
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/libhantekConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/libhantekConfigVersion.cmake"
+    DESTINATION "${LIBHANTEK_CMAKE_INSTALL_DIR}"
+)
+
+# Development builds can be consumed without installing anything:
+# -Dlibhantek_DIR=/path/to/libhantek/build
+export(EXPORT libhantekTargets
+    FILE "${CMAKE_CURRENT_BINARY_DIR}/libhantekTargets.cmake"
+    NAMESPACE libhantek::
 )
 
 add_executable(test_transport
@@ -61,7 +117,7 @@ target_include_directories(reset PRIVATE
 
 target_link_libraries(reset PRIVATE
     hantek
-    PkgConfig::LIBUSB
+    PkgConfig::LIBHANTEK_LIBUSB
 )
 
 add_executable(capture
@@ -74,7 +130,7 @@ target_include_directories(capture PRIVATE
 
 target_link_libraries(capture PRIVATE
     hantek
-    PkgConfig::LIBUSB
+    PkgConfig::LIBHANTEK_LIBUSB
     m
 )
 
@@ -90,7 +146,7 @@ target_include_directories(test_transport PRIVATE
 
 target_link_libraries(test_transport PRIVATE
     hantek
-    PkgConfig::LIBUSB
+    PkgConfig::LIBHANTEK_LIBUSB
 )
 
 enable_testing()

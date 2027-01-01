@@ -1,0 +1,19 @@
+@PACKAGE_INIT@
+
+# A static archive still needs its private link dependencies when used
+# by an external executable.
+include(CMakeFindDependencyMacro)
+find_dependency(PkgConfig)
+
+if(NOT TARGET PkgConfig::LIBHANTEK_LIBUSB)
+    pkg_check_modules(LIBHANTEK_LIBUSB QUIET IMPORTED_TARGET libusb-1.0)
+endif()
+
+if(NOT TARGET PkgConfig::LIBHANTEK_LIBUSB)
+    set(libhantek_FOUND FALSE)
+    set(libhantek_NOT_FOUND_MESSAGE "libhantek requires libusb-1.0")
+    return()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/libhantekTargets.cmake")
+check_required_components(libhantek)
