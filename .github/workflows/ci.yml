@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Library / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+
+    steps:
+      - name: Check out library
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential cmake pkg-config libusb-1.0-0-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Test build-tree package
+        run: |
+          cmake -S tests/package_consumer -B build-package-consumer \
+            -Dlibhantek_DIR="$PWD/build"
+          cmake --build build-package-consumer --parallel 2
+          ctest --test-dir build-package-consumer --output-on-failure --no-tests=error
+
+      - name: Install into temporary prefix
+        run: cmake --install build --prefix "$RUNNER_TEMP/libhantek-install"
+
+      - name: Test installed package
+        run: |
+          cmake -S tests/package_consumer -B build-package-installed \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/libhantek-install"
+          cmake --build build-package-installed --parallel 2
+          ctest --test-dir build-package-installed --output-on-failure --no-tests=error
