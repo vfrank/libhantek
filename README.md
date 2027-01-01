@@ -1,4 +1,5 @@
 # libhantek
+[![CI](https://github.com/vfrank/libhantek/actions/workflows/ci.yml/badge.svg)](https://github.com/vfrank/libhantek/actions/workflows/ci.yml)
 
 A C11 library for controlling Hantek 6000-series USB oscilloscopes on Linux, using libusb.
 
